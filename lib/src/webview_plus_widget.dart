@@ -60,6 +60,18 @@ class WebviewWidget extends StatefulWidget {
           'initialUrl, initialAsset, initialFile et initialData.',
         );
 
+  /// Reconnaisseurs de gestes de la vue native (Android).
+  ///
+  /// `null` (défaut) : la Webview revendique IMMÉDIATEMENT tous les gestes qui
+  /// commencent sur elle ([EagerGestureRecognizer]). Sans ça, la vue native
+  /// devait gagner l'arène de gestes contre les widgets Flutter qui l'entourent :
+  /// sur un geste à plusieurs doigts (pinch), Flutter pouvait la lui retirer et
+  /// envoyer `ACTION_CANCEL` à tous les doigts (`touchcancel` côté JS), avec des
+  /// pointeurs dupliqués ou jamais relâchés. Ensuite, plus aucun toucher n'arrivait
+  /// à la page (scroll impossible).
+  ///
+  /// Passez un ensemble vide (`const {}`) si un ancêtre Flutter doit pouvoir
+  /// récupérer les gestes (Webview dans une liste qui défile, par exemple).
   final Set<Factory<OneSequenceGestureRecognizer>>? gestureRecognizers;
   final TextDirection? layoutDirection;
   final WebViewEnvironment? webViewEnvironment;
@@ -175,6 +187,15 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
   // premier aller-retour de canal ; si l'appareil s'avère plus ancien, on
   // bascule vers le mode adapté dès que `setState` déclenche un rebuild.
   int? _androidSdkInt = _cachedAndroidSdkInt;
+
+  /// Par défaut sur Android : la Webview prend tout de suite chaque geste (voir [WebviewWidget.gestureRecognizers]).
+  static final Set<Factory<OneSequenceGestureRecognizer>> _kEagerGestureRecognizers =
+      <Factory<OneSequenceGestureRecognizer>>{
+    Factory<OneSequenceGestureRecognizer>(() => EagerGestureRecognizer()),
+  };
+
+  Set<Factory<OneSequenceGestureRecognizer>> get _effectiveGestureRecognizers =>
+      widget.gestureRecognizers ?? _kEagerGestureRecognizers;
 
   int? _windowsViewId;
   int? _windowsTextureId;
@@ -1199,7 +1220,7 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
               surfaceFactory: (context, controller) {
                 return AndroidViewSurface(
                   controller: controller as AndroidViewController,
-                  gestureRecognizers: widget.gestureRecognizers ?? const <Factory<OneSequenceGestureRecognizer>>{},
+                  gestureRecognizers: _effectiveGestureRecognizers,
                   hitTestBehavior: PlatformViewHitTestBehavior.opaque,
                 );
               },
@@ -1227,7 +1248,7 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
               surfaceFactory: (context, controller) {
                 return AndroidViewSurface(
                   controller: controller as AndroidViewController,
-                  gestureRecognizers: widget.gestureRecognizers ?? const <Factory<OneSequenceGestureRecognizer>>{},
+                  gestureRecognizers: _effectiveGestureRecognizers,
                   hitTestBehavior: PlatformViewHitTestBehavior.opaque,
                 );
               },
@@ -1253,7 +1274,7 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
             platformWidget = AndroidView(
               viewType: _kViewType,
               layoutDirection: widget.layoutDirection ?? TextDirection.ltr,
-              gestureRecognizers: widget.gestureRecognizers,
+              gestureRecognizers: _effectiveGestureRecognizers,
               creationParams: creationParams,
               creationParamsCodec: const StandardMessageCodec(),
               onPlatformViewCreated: _onPlatformViewCreated,

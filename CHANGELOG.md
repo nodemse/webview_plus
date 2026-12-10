@@ -1,3 +1,6 @@
+## 0.9.7
+- Android: the WebView now claims every gesture that starts on it (`EagerGestureRecognizer`) when `gestureRecognizers` is not set. Before, the native view had to win the Flutter gesture arena: during a multi-finger gesture (pinch) Flutter could take the gesture away and send `ACTION_CANCEL` (JS `touchcancel`) with duplicated or never-released pointers, after which no touch reached the page anymore (scrolling impossible). Pass `gestureRecognizers: const {}` to keep the old behavior (e.g. a WebView inside a scrollable Flutter list).
+
 ## 0.9.6
 - Update Flutter and Dart version.
 - Change the default render on Android to `hybridComposition` (enable HCPP in `AndroidManifest.xml` for smooth WebView performance on Android 14+).
