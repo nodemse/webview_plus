@@ -41,6 +41,14 @@ class TextureBridge {
   }
 
   void NotifySurfaceSizeChanged();
+
+  // Agrandit tout de suite le pool de capture pour couvrir `width` x `height`
+  // pixels (taille que la page va prendre). À appeler AVANT de redimensionner
+  // le contrôleur WebView2 : sans cela, la première frame au nouveau format
+  // arrive dans l'ancien pool (rognée), et comme la capture ne produit une
+  // frame que si le contenu change, la page restait à l'ancienne taille
+  // (ex. double-clic sur la barre de titre).
+  void EnsurePoolCovers(int width, int height);
   void SetFpsLimit(std::optional<int> max_fps);
 
  protected:

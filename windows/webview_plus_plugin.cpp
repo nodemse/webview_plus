@@ -2280,6 +2280,15 @@ void WebViewPlusInstance::ApplyBounds(LONG width, LONG height) {
   applied_height_ = height;
   last_reflow_ms_ = GetTickCount64();
 
+  // Pool de capture prêt AVANT que WebView2 ne repeigne à la nouvelle taille :
+  // sinon la première frame arrive rognée dans l'ancien pool et, la capture ne
+  // produisant une frame que si le contenu change, la page restait à l'ancienne
+  // taille (ex. double-clic sur la barre de titre).
+  if (texture_bridge_) {
+    texture_bridge_->EnsurePoolCovers(static_cast<int>(width),
+                                      static_cast<int>(height));
+  }
+
   surface_visual_->put_Size(
       {static_cast<float>(width), static_cast<float>(height)});
   RECT bounds = {0, 0, width, height};

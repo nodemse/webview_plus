@@ -230,6 +230,15 @@ bool TextureBridge::ShouldDropFrame() {
   return should_drop_frame;
 }
 
+void TextureBridge::EnsurePoolCovers(int width, int height) {
+  const std::lock_guard<std::mutex> lock(mutex_);
+  if (!frame_pool_ || !is_running_) return;
+  const ABI::Windows::Graphics::SizeInt32 needed = {width, height};
+  if (PoolNeedsRecreate(needed)) {
+    RecreatePool(needed);
+  }
+}
+
 void TextureBridge::NotifySurfaceSizeChanged() {
   const std::lock_guard<std::mutex> lock(mutex_);
   needs_update_ = true;
