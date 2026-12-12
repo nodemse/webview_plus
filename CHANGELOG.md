@@ -1,3 +1,7 @@
+## 1.0.2
+
+- macOS: fix the Swift compile error introduced in 1.0.1 (`cannot find 'creationParams' in scope`); custom context-menu items are now read in the initializer.
+
 ## 1.0.1
 - Windows: the WebView now follows the window size when it jumps (title-bar double-click, maximize / restore). The capture frame pool is sized before WebView2 repaints at the new size; before, the first frame landed in the old pool and the page stayed at the old size.
 

@@ -214,6 +214,10 @@ class WebviewPlusPlatformView: WKWebView {
         }
 
         applySettings(settings)
+        // Items personnalisés du menu contextuel (hors réglages).
+        if let items = creationParams?["contextMenuItems"] as? [[String: Any]] {
+            customContextMenuItems = Self.parseContextMenuItems(items)
+        }
 
         // `initialUserScripts` : injectés en plus du script de pont
         // ci-dessous, chacun avec son propre `injectionTime`. Un
@@ -368,9 +372,6 @@ class WebviewPlusPlatformView: WKWebView {
         disableContextMenu = (settings?["disableContextMenu"] as? Bool) ?? false
         disabledDefaultContextMenuItems =
             Set((settings?["disabledDefaultContextMenuItems"] as? [String]) ?? [])
-        if let items = creationParams?["contextMenuItems"] as? [[String: Any]] {
-            customContextMenuItems = Self.parseContextMenuItems(items)
-        }
         disableRightClickSelection = (settings?["disableRightClickSelection"] as? Bool) ?? false
         disableLongPressLinks = (settings?["disableLongPressContextMenuOnLinks"] as? Bool) ?? false
         disablePrinting = (settings?["disablePrinting"] as? Bool) ?? false
