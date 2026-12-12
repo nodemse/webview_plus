@@ -1,3 +1,4 @@
+#include <cmath>
 #include <dlfcn.h>
 #include "webview/webview_internal.h"
 #include "common/method_channel_utils.h"
@@ -375,6 +376,125 @@ static gboolean load_failed_cb(WebKitWebView *widget,
   return FALSE;
 }
 
+
+// -- Éléments personnalisés du menu (clic droit) -------------------------
+//
+// Chaque `ContextMenuItem` Dart devient une `GAction` + un
+// `WebKitContextMenuItem` ajouté en fin de menu. À l'activation on lit la
+// sélection de la page (JS) puis on notifie Dart (`onContextMenuAction`).
+// Limite WebKitGTK : pas d'icône possible sur les entrées d'un menu natif.
+typedef struct {
+  LinuxWebview *webview;  // référence détenue (linux_webview_ref)
+  gchar *id;
+} MenuActionOwner;
+
+static void menu_action_owner_free(gpointer data) {
+  MenuActionOwner *owner = static_cast<MenuActionOwner *>(data);
+  linux_webview_unref(owner->webview);
+  g_free(owner->id);
+  g_free(owner);
+}
+
+static void menu_selection_ready_cb(GObject *source, GAsyncResult *result,
+                                    gpointer user_data) {
+  MenuActionOwner *pending = static_cast<MenuActionOwner *>(user_data);
+  g_autoptr(GError) error = nullptr;
+  JSCValue *value = webkit_web_view_evaluate_javascript_finish(
+      WEBKIT_WEB_VIEW(source), result, &error);
+  g_autofree gchar *text = nullptr;
+  if (value != nullptr) {
+    if (jsc_value_is_string(value)) text = jsc_value_to_string(value);
+    g_object_unref(value);
+  }
+  if (!pending->webview->disposed) {
+    g_autoptr(FlValue) args = fl_value_new_map();
+    fl_value_set_string_take(args, "id", fl_value_new_string(pending->id));
+    fl_value_set_string_take(args, "text",
+                             fl_value_new_string(text != nullptr ? text : ""));
+    invoke_method(pending->webview, "onContextMenuAction", args);
+  }
+  menu_action_owner_free(pending);
+}
+
+static void custom_menu_action_activate_cb(GSimpleAction *action,
+                                           GVariant *parameter,
+                                           gpointer user_data) {
+  (void)parameter;
+  (void)user_data;
+  MenuActionOwner *owner = static_cast<MenuActionOwner *>(
+      g_object_get_data(G_OBJECT(action), "webview-plus-owner"));
+  if (owner == nullptr || owner->webview->disposed ||
+      owner->webview->web_view == nullptr) {
+    return;
+  }
+  MenuActionOwner *pending = g_new0(MenuActionOwner, 1);
+  pending->webview = linux_webview_ref(owner->webview);
+  pending->id = g_strdup(owner->id);
+  static const gchar *kScript =
+      "(function(){var s=window.getSelection();return s?s.toString():'';})()";
+  webkit_web_view_evaluate_javascript(owner->webview->web_view, kScript, -1,
+                                      nullptr, nullptr, nullptr,
+                                      menu_selection_ready_cb, pending);
+}
+
+static void customize_context_menu(LinuxWebview *webview,
+                                   WebKitContextMenu *context_menu) {
+  // Entrées par défaut désactivées (`disabledDefaultContextMenuItems`).
+  if (webview->disabled_default_items != 0) {
+    for (int i = webkit_context_menu_get_n_items(context_menu) - 1; i >= 0;
+         --i) {
+      WebKitContextMenuItem *item =
+          webkit_context_menu_get_item_at_position(context_menu, i);
+      if (item == nullptr) continue;
+      gint mask = 0;
+      switch (webkit_context_menu_item_get_stock_action(item)) {
+        case WEBKIT_CONTEXT_MENU_ACTION_COPY: mask = 1; break;
+        case WEBKIT_CONTEXT_MENU_ACTION_CUT: mask = 2; break;
+        case WEBKIT_CONTEXT_MENU_ACTION_PASTE: mask = 4; break;
+        case WEBKIT_CONTEXT_MENU_ACTION_SELECT_ALL: mask = 8; break;
+        default: break;
+      }
+      if ((mask & webview->disabled_default_items) != 0) {
+        webkit_context_menu_remove(context_menu, item);
+      }
+    }
+  }
+
+  FlValue *items = webview->context_menu_items;
+  if (items == nullptr || fl_value_get_type(items) != FL_VALUE_TYPE_LIST ||
+      fl_value_get_length(items) == 0) {
+    return;
+  }
+
+  if (webkit_context_menu_get_n_items(context_menu) > 0) {
+    webkit_context_menu_append(context_menu,
+                               webkit_context_menu_item_new_separator());
+  }
+
+  const size_t count = fl_value_get_length(items);
+  for (size_t i = 0; i < count; ++i) {
+    FlValue *entry = fl_value_get_list_value(items, i);
+    const gchar *id = map_lookup_string(entry, "id");
+    const gchar *name = map_lookup_string(entry, "name");
+    if (id == nullptr || name == nullptr) continue;
+
+    g_autofree gchar *action_name = g_strdup_printf("webview-plus-custom-%zu", i);
+    GSimpleAction *action = g_simple_action_new(action_name, nullptr);
+    MenuActionOwner *owner = g_new0(MenuActionOwner, 1);
+    owner->webview = linux_webview_ref(webview);
+    owner->id = g_strdup(id);
+    g_object_set_data_full(G_OBJECT(action), "webview-plus-owner", owner,
+                           menu_action_owner_free);
+    g_signal_connect(action, "activate",
+                     G_CALLBACK(custom_menu_action_activate_cb), nullptr);
+
+    WebKitContextMenuItem *item = webkit_context_menu_item_new_from_gaction(
+        G_ACTION(action), name, nullptr);
+    webkit_context_menu_append(context_menu, item);
+    g_object_unref(action);  // l'item détient sa propre référence
+  }
+}
+
 // -- Menu contextuel ----------------------------------------------------
 //
 // Les entrées de menu personnalisées (`ContextMenuItem`) et la
@@ -431,6 +551,8 @@ static gboolean context_menu_cb(WebKitWebView *web_view,
       }
     }
   }
+
+  customize_context_menu(webview, context_menu);
 
   // Le menu natif va s'ouvrir (grab du pointeur) : le relâchement synthétique
   // du clic droit doit être absorbé.
@@ -743,6 +865,9 @@ void linux_webview_unref(LinuxWebview *webview) {
   if (g_atomic_int_dec_and_test(&webview->ref_count)) {
     g_free(webview->selection_css_color);
     g_free(webview->selection_text_css_color);
+    if (webview->context_menu_items != nullptr) {
+      fl_value_unref(webview->context_menu_items);
+    }
     g_strfreev(webview->intercepted_extensions);
     g_free(webview);
   }
@@ -1143,6 +1268,27 @@ LinuxWebview *create_linux_webview(WebviewPlusPlugin *self, gint64 view_id,
       map_lookup_bool(settings, "disableLongPressContextMenuOnLinks", FALSE);
   webview->disable_printing = map_lookup_bool(settings, "disablePrinting", FALSE);
 
+  // Menu contextuel : entrées par défaut désactivées + éléments custom.
+  {
+    FlValue *disabled = map_lookup(settings, "disabledDefaultContextMenuItems");
+    webview->disabled_default_items = 0;
+    if (disabled != nullptr && fl_value_get_type(disabled) == FL_VALUE_TYPE_LIST) {
+      for (size_t i = 0; i < fl_value_get_length(disabled); ++i) {
+        FlValue *v = fl_value_get_list_value(disabled, i);
+        if (fl_value_get_type(v) != FL_VALUE_TYPE_STRING) continue;
+        const gchar *n = fl_value_get_string(v);
+        if (g_strcmp0(n, "copy") == 0) webview->disabled_default_items |= 1;
+        else if (g_strcmp0(n, "cut") == 0) webview->disabled_default_items |= 2;
+        else if (g_strcmp0(n, "paste") == 0) webview->disabled_default_items |= 4;
+        else if (g_strcmp0(n, "selectAll") == 0) webview->disabled_default_items |= 8;
+      }
+    }
+    FlValue *menu_items = map_lookup(creation_params, "contextMenuItems");
+    if (menu_items != nullptr && fl_value_get_type(menu_items) == FL_VALUE_TYPE_LIST) {
+      webview->context_menu_items = fl_value_ref(menu_items);
+    }
+  }
+
   // `onLoadResource` : seulement si Dart a fourni le callback.
   webview->intercept_resources =
       map_lookup_bool(creation_params, "hasLoadResourceCallback", FALSE);
@@ -1345,11 +1491,35 @@ LinuxWebview *create_linux_webview(WebviewPlusPlugin *self, gint64 view_id,
 
 // -- Canal racine -----------------------------------------------------
 
+// Préchauffage : une WebKitWebView jetable qui charge `about:blank` fait
+// démarrer le processus WebKitWebProcess (partagé entre les vues) AVANT la
+// première vraie Webview. Libérée après quelques secondes.
+static gboolean release_warm_webview_cb(gpointer user_data) {
+  g_object_unref(G_OBJECT(user_data));
+  return G_SOURCE_REMOVE;
+}
+
+static void warm_up_webkit() {
+  static gboolean done = FALSE;
+  if (done) return;
+  done = TRUE;
+  WebKitWebView *view = WEBKIT_WEB_VIEW(webkit_web_view_new());
+  g_object_ref_sink(view);
+  webkit_web_view_load_uri(view, "about:blank");
+  g_timeout_add_seconds(20, release_warm_webview_cb, view);
+}
+
 void root_method_call_cb(FlMethodChannel *channel, FlMethodCall *method_call,
                          gpointer user_data) {
   WebviewPlusPlugin *self = static_cast<WebviewPlusPlugin *>(user_data);
   const gchar *method = fl_method_call_get_name(method_call);
   FlValue *args = fl_method_call_get_args(method_call);
+
+  if (strcmp(method, "warmUp") == 0) {
+    warm_up_webkit();
+    respond(method_call, success_response());
+    return;
+  }
 
   if (strcmp(method, "create") == 0) {
     const gint64 view_id = map_lookup_int(args, "viewId", -1);
@@ -1420,10 +1590,20 @@ void root_method_call_cb(FlMethodChannel *channel, FlMethodCall *method_call,
   if (strcmp(method, "setRect") == 0) {
     // Mode intégré : rectangle du widget Dart en pixels LOGIQUES, relatif à
     // la FlView (voir `_LinuxEmbeddedHole` côté Dart).
-    const gint x = static_cast<gint>(map_lookup_double(args, "x", 0) + 0.5);
-    const gint y = static_cast<gint>(map_lookup_double(args, "y", 0) + 0.5);
-    const gint width = static_cast<gint>(map_lookup_double(args, "width", 0) + 0.5);
-    const gint height = static_cast<gint>(map_lookup_double(args, "height", 0) + 0.5);
+    //
+    // Arrondi VERS L'EXTÉRIEUR (floor du coin haut-gauche, ceil du coin
+    // bas-droit) : arrondir x et width séparément décalait le bord droit/bas
+    // d'1 px selon les frames, d'où un liseré noir qui clignotait pendant le
+    // redimensionnement. Une Webview légèrement plus grande que le trou est
+    // invisible (recouverte par la FlView opaque).
+    const double fx = map_lookup_double(args, "x", 0);
+    const double fy = map_lookup_double(args, "y", 0);
+    const double fw = map_lookup_double(args, "width", 0);
+    const double fh = map_lookup_double(args, "height", 0);
+    const gint x = static_cast<gint>(floor(fx));
+    const gint y = static_cast<gint>(floor(fy));
+    const gint width = static_cast<gint>(ceil(fx + fw)) - x;
+    const gint height = static_cast<gint>(ceil(fy + fh)) - y;
     linux_texture_bridge_set_rect(webview->bridge, x, y, width, height);
     respond(method_call, success_response());
     return;
@@ -1521,4 +1701,4 @@ void root_method_call_cb(FlMethodChannel *channel, FlMethodCall *method_call,
 
   respond(method_call,
           FL_METHOD_RESPONSE(fl_method_not_implemented_response_new()));
-}
+}

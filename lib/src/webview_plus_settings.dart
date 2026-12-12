@@ -236,10 +236,8 @@ class WebviewSettings {
   /// Éléments par défaut du menu contextuel (copier / coller / tout
   /// sélectionner / couper) à désactiver individuellement.
   ///
-  /// **Android et iOS uniquement** (voir [DefaultContextMenuItem]) : sans
-  /// effet sur desktop, où il n'existe pas de barre de sélection de texte
-  /// tactile équivalente. Sans effet non plus si [disableContextMenu] vaut
-  /// déjà `true` (le menu entier est alors masqué). Les éléments
+  /// Android, iOS, macOS, Windows et Linux (voir [DefaultContextMenuItem]).
+  /// Sans effet si [disableContextMenu] vaut déjà `true` (le menu entier est alors masqué). Les éléments
   /// personnalisés ajoutés via `WebviewPlus(contextMenuItems: ...)` ne
   /// sont jamais affectés par ce réglage.
   final Set<DefaultContextMenuItem> disabledDefaultContextMenuItems;

@@ -7,8 +7,8 @@ import 'webview_plus_context_menu.dart';
 import 'webview_plus_initial_data.dart';
 import 'webview_plus_settings.dart';
 
-/// Optimisations de démarrage des Webviews (**Android uniquement** ;
-/// no-op ailleurs).
+/// Optimisations de démarrage des Webviews (**Android** : complet ;
+/// **Windows / macOS / iOS / Linux** : [warmUp] uniquement).
 ///
 /// Deux niveaux, du plus simple au plus efficace :
 ///
@@ -34,7 +34,32 @@ class WebviewPlusPreloader {
 
   /// Construit à l'avance [count] `WebView` vierges (voir la doc de la
   /// classe). Best-effort : une erreur ne bloque jamais l'app.
+  ///
+  /// **Windows** : prépare un contrôleur WebView2 de réserve (processus de
+  /// rendu démarré) que la prochaine Webview adopte. **macOS / iOS / Linux** :
+  /// démarre à l'avance le processus WebKit. [count] n'a d'effet que sur
+  /// Android. Sous Windows, préférer `WebViewEnvironment.create`, qui le fait
+  /// déjà avec le bon dossier de données.
   static Future<void> warmUp({int count = 1}) async {
+    if (!kIsWeb) {
+      switch (defaultTargetPlatform) {
+        case TargetPlatform.windows:
+        case TargetPlatform.macOS:
+        case TargetPlatform.iOS:
+          try {
+            await _channel.invokeMethod('warmUp');
+          } catch (_) {}
+          return;
+        case TargetPlatform.linux:
+          try {
+            await const MethodChannel('plugins.noam.me/webview_plus_linux')
+                .invokeMethod('warmUp');
+          } catch (_) {}
+          return;
+        default:
+          break;
+      }
+    }
     if (!_isSupportedPlatform) return;
     try {
       await _channel.invokeMethod('warmUp', {'count': count});
@@ -133,7 +158,15 @@ class WebviewPlusPreloader {
       'd': initialData?.toMap(),
       'c': initialCss,
       's': initialSettings.toMap(),
-      'm': contextMenuItems.map((e) => e.toMap()).toList(),
+      // Les octets d'icône ne sont pas sérialisables en JSON : on retient
+      // leur taille et un résumé simple à la place.
+      'm': contextMenuItems
+          .map((e) => <String, dynamic>{
+                'id': e.id,
+                'name': e.name,
+                if (e.icon != null) 'i': Object.hashAll(e.icon!),
+              })
+          .toList(),
       'r': hasLoadResourceCallback,
     });
     // FNV-1a 32 bits, deux passes avec des graines différentes (64 bits

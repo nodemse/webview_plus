@@ -79,6 +79,9 @@ class WebViewPlusInstance {
                       std::function<void(const std::string&)> on_error);
   ~WebViewPlusInstance();
 
+  // Démarre la création WebView2 (à appeler une fois les réglages posés).
+  void Start() { InitializeWebView2(); }
+
   int64_t texture_id() const { return texture_id_; }
 
   void LoadUrl(const std::wstring& url);
@@ -117,8 +120,36 @@ class WebViewPlusInstance {
   // aucun autre moyen de connaître la position réelle de la fenêtre.
   void NotifyWindowMoved();
 
+  // Taille réelle (pixels) de la texture livrée à Flutter -> `onTextureSize`.
+  void NotifyTextureSize(size_t width, size_t height);
+
+  // Redimensionnement fluide (voir `SetSize`) : début / fin du déplacement-
+  // redimensionnement modal de la fenêtre (WM_ENTERSIZEMOVE/WM_EXITSIZEMOVE),
+  // et minuteries Win32 (`ResizeTimerProc`).
+  void BeginSizeMove();
+  void EndSizeMove();
+  void OnResizeTimer(UINT_PTR timer_id);
+
+  // Éléments personnalisés du menu contextuel (voir `ContextMenuItem` côté
+  // Dart). Liste d'`EncodableMap` {id, name, icon(PNG, optionnel)}.
+  void SetContextMenuItems(const flutter::EncodableList& items);
+
+  // `onLoadResource` : actif seulement si Dart a fourni le callback.
+  void SetInterceptResources(bool enabled) { intercept_resources_ = enabled; }
+
  private:
+  struct CustomMenuItem {
+    std::string id;
+    std::wstring name;
+    std::vector<uint8_t> icon_png;
+  };
+
+  // Ajoute les éléments personnalisés et retire les éléments par défaut
+  // désactivés au menu WebView2 en cours de construction.
+  void CustomizeContextMenu(ICoreWebView2ContextMenuRequestedEventArgs* args);
+
   void InitializeWebView2();
+  void SetupResourceInterception();
   bool CreateCompositionSurface();
   void RegisterTexture();
   void ApplySettings(const flutter::EncodableMap& settings);
@@ -172,6 +203,16 @@ class WebViewPlusInstance {
   std::wstring selection_text_css_color_;
   bool disable_link_hover_preview_ = true;
   bool disable_printing_ = false;
+  bool intercept_resources_ = false;
+  std::vector<std::wstring> intercepted_exts_;  // minuscules, sans point
+  std::vector<CustomMenuItem> custom_menu_items_;
+  std::vector<std::wstring> disabled_default_menu_items_;  // en minuscules
+
+  // Passe à `false` à la destruction : les callbacks asynchrones WebView2
+  // (environnement, contrôleur) qui capturent `this` s'en servent pour ne
+  // rien toucher d'une instance déjà détruite.
+  std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
+  Microsoft::WRL::ComPtr<ICoreWebView2Environment3> environment_;
 
   // `initialUserScripts` (voir `WebviewSettings.initialUserScripts` côté
   // Dart / `UserScript.toMap()`), partitionnés par moment d'injection.
@@ -180,6 +221,27 @@ class WebViewPlusInstance {
   std::vector<std::wstring> user_scripts_at_end_;
 
   float scale_factor_ = 1.0f;
+  bool scale_applied_ = false;
+
+  // -- Redimensionnement fluide ------------------------------------------
+  // `target_*` : taille demandée par Dart (pixels physiques).
+  // `applied_*` : bornes WebView2 réellement appliquées (>= cible en live).
+  LONG target_width_ = 0;
+  LONG target_height_ = 0;
+  LONG applied_width_ = 0;
+  LONG applied_height_ = 0;
+  LONG tick_ref_width_ = 0;
+  LONG tick_ref_height_ = 0;
+  bool live_resize_ = false;
+  bool in_size_move_ = false;
+  ULONGLONG last_size_change_ms_ = 0;
+  ULONGLONG last_reflow_ms_ = 0;
+  UINT_PTR live_tick_timer_ = 0;
+  UINT_PTR settle_timer_ = 0;
+  void ApplyBounds(LONG width, LONG height);
+  void EnterLiveResize();
+  void SettleResize();
+  void KillResizeTimers();
   POINT last_cursor_pos_ = {0, 0};
   VirtualKeyState virtual_keys_;
   double horizontal_scroll_remainder_ = 0.0;

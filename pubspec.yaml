@@ -1,12 +1,12 @@
 name: webview_plus
 description: A cross-platform Flutter plugin that directly encapsulates native WebViews (Android, iOS/macOS, Windows, Linux andWeb) with no WebView dependencies.
-version: 0.9.7
+version: 1.0.0
 homepage: https://github.com/nodemse/webview_plus
 repository: https://github.com/nodemse/webview_plus
 issue_tracker: https://github.com/nodemse/webview_plus/issues
 
 environment:
-  sdk: ^3.14.0
+  sdk: ^3.14.2
   flutter: '>=3.3.0'
 
 dependencies:

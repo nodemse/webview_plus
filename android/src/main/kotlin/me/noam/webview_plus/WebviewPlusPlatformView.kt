@@ -209,7 +209,15 @@ class WebviewPlusPlatformView(
     // -- Éléments personnalisés du menu de sélection (`ContextMenuItem`) ---
     // Liste de (id, name) ; seule la correspondance id -> callback Dart est
     // gérée côté Dart (voir `WebviewPlusController.setContextMenuItems`).
-    private var customContextMenuItems: List<Pair<String, String>> = emptyList()
+    private var customContextMenuItems: List<CustomMenuItem> = emptyList()
+
+    /// Élément de menu personnalisé : [icon] = bitmap décodé depuis le PNG
+    /// envoyé par Dart (null si pas d'icône).
+    private data class CustomMenuItem(
+        val id: String,
+        val name: String,
+        val icon: android.graphics.Bitmap?,
+    )
 
     init {
         registry[webView] = this
@@ -324,11 +332,20 @@ class WebviewPlusPlatformView(
         webView.loadDataWithBaseURL(baseUrl, content, mimeType, encoding, historyUrl)
     }
 
-    private fun parseContextMenuItems(raw: List<Map<String, Any?>>): List<Pair<String, String>> {
+    private fun parseContextMenuItems(raw: List<Map<String, Any?>>): List<CustomMenuItem> {
         return raw.mapNotNull { entry ->
             val id = entry["id"] as? String
             val name = entry["name"] as? String
-            if (id != null && name != null) id to name else null
+            if (id == null || name == null) return@mapNotNull null
+            val bytes = entry["icon"] as? ByteArray
+            val bitmap = bytes?.let {
+                try {
+                    android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size)
+                } catch (e: Exception) {
+                    null
+                }
+            }
+            CustomMenuItem(id, name, bitmap)
         }
     }
 
@@ -839,8 +856,11 @@ class WebviewPlusPlatformView(
 
         if (customContextMenuItems.isEmpty()) return
 
-        customContextMenuItems.forEachIndexed { index, (id, name) ->
-            menu.add(0, CUSTOM_MENU_ITEM_BASE_ID + index, index, name).apply {
+        val res = webView.resources
+        customContextMenuItems.forEachIndexed { index, item ->
+            val id = item.id
+            menu.add(0, CUSTOM_MENU_ITEM_BASE_ID + index, index, item.name).apply {
+                item.icon?.let { setIcon(android.graphics.drawable.BitmapDrawable(res, it)) }
                 setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_IF_ROOM)
                 setOnMenuItemClickListener {
                     invokeCustomContextMenuAction(id, mode)

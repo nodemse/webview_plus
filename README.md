@@ -26,7 +26,7 @@ Unlike other webview implementations that introduce complex virtualization layer
   - Execute Dart to JS via `evaluateJavascript` with **automatic type unboxing** (returns real Dart types like `int`, `Map`, `List` instead of raw strings).
   - Handle JS to Dart messages using either basic string streaming or full-featured promises via `window.webview_plus.callHandler`.
 - **Raw JS/CSS Injection Everywhere:** `injectJsData`/`injectCssData` (one-off, via the controller) and `WebviewWidget.initialCss` (re-applied on every page load) are fully functional on **all 5 platforms**.
-- **Custom Native Context Menus:** Fully customize text selection and long-press contextual menus on Android and iOS using native platform APIs (`ActionMode` & `UIContextMenuConfiguration`); `disableContextMenu`/`disableLongPressContextMenuOnLinks` additionally work natively on macOS (right-click).
+- **Custom Native Context Menus:** Add your own items (with optional icons) to the native selection / long-press / right-click menu on Android, iOS, macOS, Windows and Linux (`ActionMode`, `UIContextMenuConfiguration`, `NSMenu`, WebView2 context menu, WebKitGTK context menu).
 - **Comprehensive Lifecycle Callbacks:** Track page loading starts, stops, navigation interception, and handle platform-specific web view errors.
 - **Advanced Asset & File System Access:** Load URLs, bundle assets, or absolute file paths from the local device storage. `allowFileAccessFromFileURLs`/`allowUniversalAccessFromFileURLs` unlock local-file-to-local-file access on iOS/macOS.
 - **Scrollbar Theming (Windows/macOS/Linux):** Custom track/thumb colors, width, and light/dark/auto/hidden modes via `windowsScrollbarTheme`, applied through native composition on Windows and injected `::-webkit-scrollbar` CSS on macOS/Linux.
@@ -128,9 +128,9 @@ window.webview_plus.callHandler('calculateTax', 100.0, 0.20)
 
 ---
 
-### 2. Custom Native Context Menus (Android & iOS)
+### 2. Custom Native Context Menus (all native platforms)
 
-You can strip down or add custom buttons to the native text selection action bar. This is handled deep within native platform architectures (`ActionMode` on Android and `UIContextMenuConfiguration` on iOS).
+You can strip down or add custom buttons to the native text selection action bar. Handled natively on every platform (`ActionMode` on Android, `UIContextMenuConfiguration` on iOS, `NSMenu` on macOS, the WebView2 context menu on Windows, the WebKitGTK context menu on Linux). Items can carry an icon (PNG bytes, or `await ContextMenuItem.renderIcon(Icons.translate)`); icons are not supported by WebKitGTK on Linux, and the Web target ignores custom items (an `iframe` cannot extend the browser menu).
 
 ```dart
 WebviewWidget(
@@ -139,6 +139,7 @@ WebviewWidget(
     ContextMenuItem(
       id: 'search_lookup',
       name: 'Custom Lookup',
+      icon: await ContextMenuItem.renderIcon(Icons.search), // optional
       action: (selectedText) {
         print("User highlighted and clicked lookup for: $selectedText");
       },
@@ -154,7 +155,7 @@ WebviewWidget(
 )
 ```
 
-*Note: Context menu customizations are silently ignored on desktop platforms (Windows, macOS, Linux) where traditional right-click drop-down menus operate without touch-selection bars.*
+*Note: on desktop the items are appended to the right-click menu. `ContextMenuItem.renderIcon` draws in a dark grey by default: pass `color:` for dark menus.*
 
 ---
 
@@ -301,7 +302,7 @@ const WebviewSettings(
 | `androidPlatformViewType` | `AndroidPlatformViewType.surfaceComposition` | Android | Choose Android rendering mode: `surfaceComposition` (Texture Layer Hybrid Composition, recommended, API 23+), `hybridComposition` (classic Hybrid Composition, robust but can be janky during Flutter animations), or `virtualDisplay` (TextureView, less fluid scroll but broadest device compatibility). On API < 23, `surfaceComposition` automatically falls back to `hybridComposition` to ensure proper rendering. |
 | `allowsBackForwardNavigationGestures`| `false` | iOS | Enables edge swipe gesture history forward/backward navigations. |
 | `allowsLinkPreview` | `false` | iOS | Enables 3D Touch/Long Press link "Peek and Pop" preview panels. |
-| `disabledDefaultContextMenuItems` | `{}` | Android/iOS | Individually disables default context menu items (copy, cut, paste, select all…). No effect if `disableContextMenu` is already `true`; custom items added via `contextMenuItems` are never affected. |
+| `disabledDefaultContextMenuItems` | `{}` | All native | Individually disables default context menu items (copy, cut, paste, select all…). No effect if `disableContextMenu` is already `true`; custom items added via `contextMenuItems` are never affected. |
 | `disableLinkHoverPreview` | `true` | Desktop | Hides status bar hover URL strings appearing at the bottom of the pane (mainly Windows/Webview2). |
 | `disablePrinting` | `false` | All | Blocks printing triggered via the `Ctrl+P` shortcut and, where the platform supports it, `window.print()`. |
 | `initialUserScripts` | `[]` | Android/iOS/macOS | JavaScript `UserScript`s automatically injected into every page that loads. |

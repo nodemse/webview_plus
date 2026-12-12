@@ -32,3 +32,6 @@ migrate_working_dir/
 **/ephemeral/
 /build/
 /coverage/
+
+# Local screen recordings
+*.mp4

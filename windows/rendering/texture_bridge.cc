@@ -9,8 +9,52 @@
 
 namespace webview_plus {
 namespace {
-const int kNumBuffers = 1;
+// 2 tampons : avec un seul, une nouvelle frame ne peut pas être capturée tant
+// que la précédente n'est pas rendue -> saccades pendant un redimensionnement.
+const int kNumBuffers = 2;
+
+// Le pool de capture est arrondi au multiple supérieur de `kPoolGranularity`
+// pixels : pendant un redimensionnement, il n'est recréé qu'en franchissant
+// un palier (au lieu de chaque pixel). Il n'est réduit que s'il dépasse le
+// besoin de plus de `kPoolShrinkSlack` (évite les allers-retours).
+const INT32 kPoolGranularity = 128;
+const INT32 kPoolShrinkSlack = 2 * kPoolGranularity;
+
+INT32 RoundUpToGranularity(INT32 v) {
+  if (v < 1) v = 1;
+  return ((v + kPoolGranularity - 1) / kPoolGranularity) * kPoolGranularity;
+}
 }  // namespace
+
+ABI::Windows::Graphics::SizeInt32 TextureBridge::PoolSizeFor(
+    ABI::Windows::Graphics::SizeInt32 needed) {
+  return {RoundUpToGranularity(needed.Width),
+          RoundUpToGranularity(needed.Height)};
+}
+
+bool TextureBridge::PoolNeedsRecreate(
+    ABI::Windows::Graphics::SizeInt32 needed) const {
+  if (needed.Width <= 0 || needed.Height <= 0) return false;
+  if (needed.Width > pool_size_.Width || needed.Height > pool_size_.Height) {
+    return true;  // contenu rogné : agrandir tout de suite
+  }
+  const auto ideal = PoolSizeFor(needed);
+  return pool_size_.Width - ideal.Width > kPoolShrinkSlack ||
+         pool_size_.Height - ideal.Height > kPoolShrinkSlack;
+}
+
+void TextureBridge::RecreatePool(ABI::Windows::Graphics::SizeInt32 needed) {
+  const auto size = PoolSizeFor(needed);
+  if (size.Width == pool_size_.Width && size.Height == pool_size_.Height) {
+    return;
+  }
+  pool_size_ = size;
+  frame_pool_->Recreate(
+      graphics_context_->device(),
+      static_cast<ABI::Windows::Graphics::DirectX::DirectXPixelFormat>(
+          kPixelFormat),
+      kNumBuffers, size);
+}
 
 TextureBridge::TextureBridge(GraphicsContext* graphics_context,
                              ABI::Windows::UI::Composition::IVisual* visual)
@@ -49,6 +93,7 @@ bool TextureBridge::Start() {
 
   ABI::Windows::Graphics::SizeInt32 size;
   capture_item_->get_Size(&size);
+  size = PoolSizeFor(size);
 
   frame_pool_ = graphics_context_->CreateCaptureFramePool(
       graphics_context_->device(),
@@ -58,6 +103,7 @@ bool TextureBridge::Start() {
   if (!frame_pool_) {
     return false;
   }
+  pool_size_ = size;
 
   frame_pool_->add_FrameArrived(
       Microsoft::WRL::Callback<ABI::Windows::Foundation::ITypedEventHandler<
@@ -119,6 +165,13 @@ void TextureBridge::OnFrameArrived() {
       frame;
   auto hr = frame_pool_->TryGetNextFrame(frame.GetAddressOf());
   if (SUCCEEDED(hr) && frame) {
+    // Taille réelle du contenu capturé (le pool peut être plus grand : la page
+    // occupe alors le coin haut-gauche de la surface).
+    ABI::Windows::Graphics::SizeInt32 content = {0, 0};
+    if (FAILED(frame->get_ContentSize(&content))) {
+      content = {0, 0};
+    }
+
     Microsoft::WRL::ComPtr<
         ABI::Windows::Graphics::DirectX::Direct3D11::IDirect3DSurface>
         frame_surface;
@@ -126,22 +179,31 @@ void TextureBridge::OnFrameArrived() {
     if (SUCCEEDED(frame->get_Surface(frame_surface.GetAddressOf()))) {
       Microsoft::WRL::ComPtr<IInspectable> inspectable;
       if (SUCCEEDED(frame_surface.As(&inspectable))) {
-        last_frame_ =
+        auto texture =
             util::TryGetDXGIInterfaceFromObject<ID3D11Texture2D>(inspectable);
-        has_frame = last_frame_ && !ShouldDropFrame();
+        if (texture) {
+          last_frame_ = texture;
+          last_content_ = content;
+          frame_dirty_ = true;
+        }
+        has_frame = texture && !ShouldDropFrame();
       }
+    }
+
+    // Contenu plus grand que le pool (rogné) ou pool beaucoup trop grand :
+    // UN SEUL Recreate, au palier supérieur (voir `PoolSizeFor`).
+    if (PoolNeedsRecreate(content)) {
+      RecreatePool(content);
+      needs_update_ = false;
     }
   }
 
   if (needs_update_) {
-    ABI::Windows::Graphics::SizeInt32 size;
-    capture_item_->get_Size(&size);
-    frame_pool_->Recreate(
-        graphics_context_->device(),
-        static_cast<ABI::Windows::Graphics::DirectX::DirectXPixelFormat>(
-            kPixelFormat),
-        kNumBuffers, size);
     needs_update_ = false;
+    ABI::Windows::Graphics::SizeInt32 size;
+    if (SUCCEEDED(capture_item_->get_Size(&size)) && PoolNeedsRecreate(size)) {
+      RecreatePool(size);
+    }
   }
 
   if (has_frame && frame_available_) {

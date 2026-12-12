@@ -265,15 +265,17 @@ void handle_instance_method_call(LinuxWebview *webview,
     return;
   }
 
-  // Le menu contextuel natif est intégralement supprimé côté Linux (voir
-  // `context_menu_cb` dans `linux_webview.cc` : il se positionne en
-  // coordonnées écran absolues, incompatibles avec la fenêtre offscreen
-  // hébergeant le WebKitWebView). `setContextMenuItems` fait partie de
-  // l'API partagée du controller et peut donc être appelée sans
-  // vérification de plateforme côté Dart : on acquitte sans effet plutôt
-  // que de renvoyer `not_implemented`, qui remonterait comme une
-  // `MissingPluginException` côté appelant.
+  // Éléments personnalisés du menu contextuel (clic droit, mode intégré).
   if (strcmp(method, "setContextMenuItems") == 0) {
+    FlValue *args = fl_method_call_get_args(method_call);
+    FlValue *items = map_lookup(args, "items");
+    if (webview->context_menu_items != nullptr) {
+      fl_value_unref(webview->context_menu_items);
+      webview->context_menu_items = nullptr;
+    }
+    if (items != nullptr && fl_value_get_type(items) == FL_VALUE_TYPE_LIST) {
+      webview->context_menu_items = fl_value_ref(items);
+    }
     respond(method_call, success_response());
     return;
   }

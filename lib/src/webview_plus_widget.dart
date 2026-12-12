@@ -138,11 +138,8 @@ class WebviewWidget extends StatefulWidget {
   /// [ContextMenuItem]). Peut être mis à jour après création via
   /// `controller.setContextMenuItems(...)`.
   ///
-  /// **Android et iOS uniquement.** Sur desktop (Windows/macOS/Linux), il
-  /// n'existe pas de barre de sélection de texte tactile équivalente : le
-  /// clic droit y ouvre le menu contextuel classique du navigateur, sans
-  /// point d'extension adapté à ce type d'entrée. Ce champ est donc
-  /// silencieusement ignoré sur ces plateformes.
+  /// Disponible sur Android, iOS, macOS, Windows et Linux (icône : voir
+  /// [ContextMenuItem.icon]). Ignoré sur le Web.
   final List<ContextMenuItem> contextMenuItems;
 
   @override
@@ -201,6 +198,12 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
   int? _windowsTextureId;
   bool _windowsReady = false;
   MouseCursor _windowsCursor = SystemMouseCursors.basic;
+
+  /// Taille réelle (pixels) de la texture Windows livrée par le natif. Sert à
+  /// l'afficher à sa taille native (sans l'étirer) pendant un redimensionnement.
+  Size? _windowsTexturePx;
+  Size? _windowsLastSentSize;
+  double? _windowsLastSentScale;
 
   int? _linuxViewId;
   int? _linuxTextureId;
@@ -302,6 +305,10 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
     );
   }
 
+  /// Les éléments de menu contextuel personnalisés sont gérés par toutes les
+  /// plateformes natives (pas par le Web : un `iframe` ne le permet pas).
+  bool get _supportsContextMenuItems => !kIsWeb;
+
   /// Fabrique le contrôleur d'une vue native. Un SEUL endroit pour câbler
   /// tous les callbacks (Android/iOS/macOS, Windows, Linux).
   WebviewBaseController _makeController(
@@ -309,6 +316,7 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
     WebviewControllerCallback? onWindowFocus,
     WebviewControllerCallback? onWindowBlur,
     WebviewCursorCallback? onCursorChanged,
+    void Function(int width, int height)? onTextureSize,
     List<ContextMenuItem> contextMenuItems = const <ContextMenuItem>[],
   }) {
     final controller = WebviewBaseController.init(
@@ -332,6 +340,7 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
       onWindowFocus: onWindowFocus,
       onWindowBlur: onWindowBlur,
       onCursorChanged: onCursorChanged,
+      onTextureSize: onTextureSize,
       onFontsIsLoaded: widget.onFontsIsLoaded,
       onLoadResource: widget.onLoadResource,
       contextMenuItems: contextMenuItems,
@@ -607,6 +616,8 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
         'hasLoadResourceCallback': widget.onLoadResource != null,
         'userDataFolder': widget.webViewEnvironment?.settings?.userDataFolder,
         'scrollbarTheme': _resolveDesktopScrollbarTheme(),
+        'contextMenuItems':
+            widget.contextMenuItems.map((e) => e.toMap()).toList(),
       });
 
       final Map<dynamic, dynamic> response =
@@ -621,6 +632,11 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
           if (!mounted) return;
           setState(() => _windowsCursor = _cursorFromKind(cursorKind));
         },
+        onTextureSize: (w, h) {
+          if (!mounted) return;
+          setState(() => _windowsTexturePx = Size(w.toDouble(), h.toDouble()));
+        },
+        contextMenuItems: widget.contextMenuItems,
       );
 
       if (!mounted) return;
@@ -666,6 +682,8 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
         // WebKitGTK respecte les mêmes pseudo-éléments `::-webkit-scrollbar*`
         // que Windows/macOS : on réutilise donc la même résolution de thème.
         'scrollbarTheme': _resolveDesktopScrollbarTheme(),
+        'contextMenuItems':
+            widget.contextMenuItems.map((e) => e.toMap()).toList(),
       });
 
       final Map<dynamic, dynamic> response =
@@ -673,7 +691,8 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
       final bool embedded = response['embedded'] == true;
       final textureId = embedded ? null : response['textureId'] as int?;
 
-      final controller = _makeController(id);
+      final controller =
+          _makeController(id, contextMenuItems: widget.contextMenuItems);
 
       if (!mounted) {
         // Le widget a été démonté pendant la création native : `dispose()`
@@ -900,21 +919,26 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
     return 0;
   }
 
-  void _reportWindowsSurfaceSize() {
+  void _reportWindowsSizeNow(Size size) {
     final viewId = _windowsViewId;
-    if (viewId == null || !_windowsReady) return;
-
-    final RenderBox? renderBox =
-        _windowsWidgetKey.currentContext?.findRenderObject() as RenderBox?;
-    if (renderBox == null) return;
-
-    final scaleFactor = View.of(context).devicePixelRatio;
+    if (viewId == null || !_windowsReady || !size.isFinite || size.isEmpty) return;
+    final double scale = View.of(context).devicePixelRatio;
+    if (_windowsLastSentSize == size && _windowsLastSentScale == scale) return;
+    _windowsLastSentSize = size;
+    _windowsLastSentScale = scale;
     _globalWindowsChannel.invokeMethod('setSize', {
       'viewId': viewId,
-      'width': renderBox.size.width,
-      'height': renderBox.size.height,
-      'scaleFactor': scaleFactor,
+      'width': size.width,
+      'height': size.height,
+      'scaleFactor': scale,
     });
+  }
+
+  void _reportWindowsSurfaceSize() {
+    final RenderBox? renderBox =
+        _windowsWidgetKey.currentContext?.findRenderObject() as RenderBox?;
+    if (renderBox == null || !renderBox.hasSize) return;
+    _reportWindowsSizeNow(renderBox.size);
   }
 
   Widget _buildWindowsWebview() {
@@ -1007,13 +1031,46 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
                 });
               }
             },
-            child: Texture(
-              textureId: _windowsTextureId!,
-              filterQuality: widget.filterQuality,
-            ),
+            child: _buildWindowsTexture(),
           ),
         ),
       ),
+    );
+  }
+
+  /// Affiche la texture WebView2 à sa taille native, alignée en haut à gauche
+  /// et rognée. Pendant un redimensionnement, la nouvelle frame arrive
+  /// quelques ms après la nouvelle taille du widget : sans cela Flutter
+  /// étirerait l'ancienne frame dans le nouveau cadre (page « déformée »).
+  Widget _buildWindowsTexture() {
+    final Widget texture = Texture(
+      textureId: _windowsTextureId!,
+      filterQuality: widget.filterQuality,
+    );
+    final Size? px = _windowsTexturePx;
+    if (px == null) return texture;
+
+    final double scale = View.of(context).devicePixelRatio;
+    final double w = px.width / scale;
+    final double h = px.height / scale;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        // Taille quasi identique (arrondi au pixel) : affichage normal.
+        if ((constraints.maxWidth - w).abs() < 1.5 &&
+            (constraints.maxHeight - h).abs() < 1.5) {
+          return texture;
+        }
+        return ClipRect(
+          child: OverflowBox(
+            alignment: Alignment.topLeft,
+            minWidth: w,
+            maxWidth: w,
+            minHeight: h,
+            maxHeight: h,
+            child: texture,
+          ),
+        );
+      },
     );
   }
 
@@ -1173,9 +1230,7 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
       );
     }
 
-    final bool supportsContextMenuItems = !kIsWeb &&
-        (defaultTargetPlatform == TargetPlatform.android ||
-            defaultTargetPlatform == TargetPlatform.iOS);
+    final bool supportsContextMenuItems = _supportsContextMenuItems;
 
     final Map<String, dynamic> creationParams = <String, dynamic>{
       'initialUrl': widget.initialUrl,
@@ -1305,6 +1360,9 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
         platformWidget = LayoutBuilder(
           key: _windowsWidgetKey,
           builder: (context, constraints) {
+            // Taille envoyée tout de suite (pendant le layout) plutôt qu'après
+            // la frame : une frame de latence en moins au redimensionnement.
+            _reportWindowsSizeNow(constraints.biggest);
             WidgetsBinding.instance.addPostFrameCallback((_) {
               _reportWindowsSurfaceSize();
             });
@@ -1347,10 +1405,9 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
   }
 
   void _onPlatformViewCreated(int id) {
-    final bool supportsContextMenuItems = !kIsWeb && (defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS);
     final controller = _makeController(
       id,
-      contextMenuItems: supportsContextMenuItems ? widget.contextMenuItems : const [],
+      contextMenuItems: widget.contextMenuItems,
     );
     _handleControllerCreated(controller);
   }

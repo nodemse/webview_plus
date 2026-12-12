@@ -75,6 +75,84 @@ bool GetBoolOr(const EncodableMap& map, const char* key, bool def) {
   return def;
 }
 
+
+// --- Utilitaires `onLoadResource` -------------------------------------------
+std::string Base64Encode(const std::vector<uint8_t>& in) {
+  static const char* kTable =
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  std::string out;
+  out.reserve(((in.size() + 2) / 3) * 4);
+  size_t i = 0;
+  for (; i + 2 < in.size(); i += 3) {
+    uint32_t n = (in[i] << 16) | (in[i + 1] << 8) | in[i + 2];
+    out += kTable[(n >> 18) & 63]; out += kTable[(n >> 12) & 63];
+    out += kTable[(n >> 6) & 63];  out += kTable[n & 63];
+  }
+  if (i + 1 == in.size()) {
+    uint32_t n = in[i] << 16;
+    out += kTable[(n >> 18) & 63]; out += kTable[(n >> 12) & 63]; out += "==";
+  } else if (i + 2 == in.size()) {
+    uint32_t n = (in[i] << 16) | (in[i + 1] << 8);
+    out += kTable[(n >> 18) & 63]; out += kTable[(n >> 12) & 63];
+    out += kTable[(n >> 6) & 63];  out += '=';
+  }
+  return out;
+}
+
+std::vector<uint8_t> Base64Decode(const std::string& in) {
+  std::vector<uint8_t> out;
+  uint32_t buf = 0;
+  int bits = 0;
+  for (unsigned char c : in) {
+    int v;
+    if (c >= 'A' && c <= 'Z') v = c - 'A';
+    else if (c >= 'a' && c <= 'z') v = c - 'a' + 26;
+    else if (c >= '0' && c <= '9') v = c - '0' + 52;
+    else if (c == '+' || c == '-') v = 62;
+    else if (c == '/' || c == '_') v = 63;
+    else continue;  // '=' et espaces
+    buf = (buf << 6) | v;
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      out.push_back(static_cast<uint8_t>((buf >> bits) & 0xFF));
+    }
+  }
+  return out;
+}
+
+// `file:///C:/a%20b/c.png` -> `C:\a b\c.png` (chaîne vide si pas un file://).
+std::wstring FileUriToPath(const std::wstring& uri) {
+  if (uri.rfind(L"file:///", 0) != 0) return L"";
+  std::string utf8 = WideToUtf8(uri.substr(8));
+  size_t q = utf8.find_first_of("?#");
+  if (q != std::string::npos) utf8.resize(q);
+  std::string decoded;
+  for (size_t i = 0; i < utf8.size(); ++i) {
+    if (utf8[i] == '%' && i + 2 < utf8.size() + 0 && isxdigit((unsigned char)utf8[i + 1]) &&
+        isxdigit((unsigned char)utf8[i + 2])) {
+      decoded += static_cast<char>(std::stoi(utf8.substr(i + 1, 2), nullptr, 16));
+      i += 2;
+    } else {
+      decoded += utf8[i];
+    }
+  }
+  std::wstring path = Utf8ToWide(decoded);
+  for (auto& c : path) if (c == L'/') c = L'\\';
+  return path;
+}
+
+const wchar_t* MimeForExtension(const std::wstring& ext) {
+  if (ext == L"jpg" || ext == L"jpeg") return L"image/jpeg";
+  if (ext == L"png") return L"image/png";
+  if (ext == L"gif") return L"image/gif";
+  if (ext == L"webp") return L"image/webp";
+  if (ext == L"svg") return L"image/svg+xml";
+  if (ext == L"bmp") return L"image/bmp";
+  if (ext == L"ico") return L"image/x-icon";
+  return L"application/octet-stream";
+}
+
 // Convertit une couleur ARGB (telle qu'envoyée par Dart, `Color.toARGB32()`)
 // en littéral CSS `rgba(...)`. Renvoie une chaîne vide si `key` est absent
 // de `settings` (0 est une valeur ARGB valide - transparent noir - donc on
@@ -337,7 +415,71 @@ class JsonParser {
 };
 
 std::unique_ptr<WebviewPlatform> g_platform;
-Microsoft::WRL::ComPtr<ICoreWebView2Environment3> g_environment;
+
+// Cache des environnements WebView2, un par dossier de données utilisateur
+// ("" = dossier par défaut). Créer l'environnement lance le processus
+// navigateur (msedgewebview2.exe) : c'est l'essentiel du temps de démarrage
+// de la première Webview (~0,5 à 1 s). Il est donc (1) démarré dès
+// l'enregistrement du plugin (voir `RegisterWithRegistrar`), (2) partagé
+// entre toutes les instances et (3) mutualisé quand plusieurs créations
+// arrivent avant la fin de la première (`waiters`).
+using EnvironmentCallback = std::function<void(
+    Microsoft::WRL::ComPtr<ICoreWebView2Environment3>, const std::string&)>;
+
+struct EnvironmentSlot {
+  Microsoft::WRL::ComPtr<ICoreWebView2Environment3> env;
+  bool creating = false;
+  std::vector<EnvironmentCallback> waiters;
+};
+std::map<std::wstring, EnvironmentSlot> g_environments;
+
+void FinishEnvironment(const std::wstring& key,
+                       Microsoft::WRL::ComPtr<ICoreWebView2Environment3> env,
+                       const std::string& error) {
+  auto& slot = g_environments[key];
+  slot.env = env;
+  slot.creating = false;
+  auto waiters = std::move(slot.waiters);
+  slot.waiters.clear();
+  for (auto& waiter : waiters) {
+    waiter(env, error);
+  }
+}
+
+void AcquireEnvironment(const std::wstring& user_data_dir,
+                        EnvironmentCallback callback) {
+  auto& slot = g_environments[user_data_dir];
+  if (slot.env) {
+    callback(slot.env, "");
+    return;
+  }
+  slot.waiters.push_back(std::move(callback));
+  if (slot.creating) return;
+  slot.creating = true;
+
+  const HRESULT hr = CreateCoreWebView2EnvironmentWithOptions(
+      nullptr, user_data_dir.empty() ? nullptr : user_data_dir.c_str(), nullptr,
+      Microsoft::WRL::Callback<
+          ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
+          [user_data_dir](HRESULT result,
+                          ICoreWebView2Environment* env) -> HRESULT {
+            Microsoft::WRL::ComPtr<ICoreWebView2Environment3> env3;
+            if (FAILED(result) || !env ||
+                FAILED(env->QueryInterface(IID_PPV_ARGS(&env3))) || !env3) {
+              FinishEnvironment(user_data_dir, nullptr,
+                                "WebView2 environment creation failed "
+                                "(is the WebView2 Runtime installed?)");
+              return S_OK;
+            }
+            FinishEnvironment(user_data_dir, env3, "");
+            return S_OK;
+          })
+          .Get());
+  if (FAILED(hr)) {
+    FinishEnvironment(user_data_dir, nullptr,
+                      "CreateCoreWebView2EnvironmentWithOptions failed");
+  }
+}
 bool g_message_window_class_registered = false;
 WNDCLASSW g_message_window_class = {};
 std::map<int64_t, std::unique_ptr<WebViewPlusInstance>> g_instances;
@@ -386,6 +528,70 @@ HWND CreateMessageWindow(HWND parent) {
                          g_message_window_class.hInstance, nullptr);
 }
 
+
+// Contrôleur WebView2 de réserve : créé à l'avance (voir la méthode `prewarm`
+// du canal `webview_plus_info`) avec son processus de rendu déjà démarré.
+// La première Webview l'adopte au lieu d'en créer un (gain : plusieurs
+// centaines de ms au premier affichage).
+struct SpareController {
+  std::wstring folder;
+  HWND hwnd = nullptr;
+  Microsoft::WRL::ComPtr<ICoreWebView2CompositionController> composition;
+  bool creating = false;
+  bool ready = false;
+};
+SpareController g_spare;
+std::wstring g_last_prewarm_folder;
+
+void CreateSpareController(HWND top_level, const std::wstring& folder) {
+  if (!top_level || g_spare.creating || g_spare.ready) return;
+  g_spare.creating = true;
+  g_spare.folder = folder;
+  AcquireEnvironment(folder, [top_level](
+      Microsoft::WRL::ComPtr<ICoreWebView2Environment3> env,
+      const std::string&) {
+    auto abort_spare = []() {
+      if (g_spare.hwnd) DestroyWindow(g_spare.hwnd);
+      g_spare = SpareController();
+    };
+    if (!env) { abort_spare(); return; }
+    g_spare.hwnd = CreateMessageWindow(top_level);
+    if (!g_spare.hwnd) { abort_spare(); return; }
+    env->CreateCoreWebView2CompositionController(
+        g_spare.hwnd,
+        Microsoft::WRL::Callback<
+            ICoreWebView2CreateCoreWebView2CompositionControllerCompletedHandler>(
+            [abort_spare](HRESULT result,
+                          ICoreWebView2CompositionController* c) -> HRESULT {
+              if (FAILED(result) || !c) { abort_spare(); return S_OK; }
+              g_spare.composition = c;
+              Microsoft::WRL::ComPtr<ICoreWebView2Controller> ctrl;
+              Microsoft::WRL::ComPtr<ICoreWebView2> wv;
+              if (FAILED(g_spare.composition.As(&ctrl)) || !ctrl ||
+                  FAILED(ctrl->get_CoreWebView2(&wv)) || !wv) {
+                abort_spare();
+                return S_OK;
+              }
+              // Un script trivial force le démarrage du processus de rendu
+              // SANS navigation (donc sans entrée parasite dans l'historique).
+              wv->ExecuteScript(
+                  L"0",
+                  Microsoft::WRL::Callback<
+                      ICoreWebView2ExecuteScriptCompletedHandler>(
+                      [](HRESULT, LPCWSTR) -> HRESULT {
+                        if (g_spare.composition) {
+                          g_spare.ready = true;
+                          g_spare.creating = false;
+                        }
+                        return S_OK;
+                      })
+                      .Get());
+              return S_OK;
+            })
+            .Get());
+  });
+}
+
 // Sous-classement de la vraie fenêtre top-level Flutter afin de détecter
 // ses déplacements à l'écran (WM_MOVE / WM_WINDOWPOSCHANGED) et de
 // prévenir chaque instance WebView2 en conséquence (voir
@@ -393,6 +599,19 @@ HWND CreateMessageWindow(HWND parent) {
 // par défaut de WebView2 (et l'IME, etc.) est mal positionné en mode
 // fenêtré, WebView2 n'ayant aucun autre moyen de connaître la position
 // réelle de la fenêtre.
+// Message posté depuis le thread de rendu (TextureBridge) vers le thread
+// plateforme pour annoncer la taille réelle de la texture.
+struct TextureSizeMessage {
+  int64_t view_id;
+  size_t width;
+  size_t height;
+};
+
+UINT TextureSizeWindowMessage() {
+  static const UINT msg = RegisterWindowMessageW(L"WebViewPlusTextureSize");
+  return msg;
+}
+
 LRESULT CALLBACK WebViewPlusWindowSubclassProc(HWND hwnd, UINT msg,
                                                 WPARAM wparam, LPARAM lparam,
                                                 UINT_PTR subclass_id,
@@ -402,6 +621,22 @@ LRESULT CALLBACK WebViewPlusWindowSubclassProc(HWND hwnd, UINT msg,
       entry.second->NotifyWindowMoved();
     }
   }
+  // Boucle modale de déplacement/redimensionnement de la fenêtre : on sait
+  // exactement quand l'utilisateur commence et finit de tirer le bord.
+  if (msg == WM_ENTERSIZEMOVE) {
+    for (auto& entry : g_instances) entry.second->BeginSizeMove();
+  } else if (msg == WM_EXITSIZEMOVE) {
+    for (auto& entry : g_instances) entry.second->EndSizeMove();
+  }
+  if (msg == TextureSizeWindowMessage()) {
+    std::unique_ptr<TextureSizeMessage> m(
+        reinterpret_cast<TextureSizeMessage*>(lparam));
+    auto it = g_instances.find(m->view_id);
+    if (it != g_instances.end()) {
+      it->second->NotifyTextureSize(m->width, m->height);
+    }
+    return 0;
+  }
   if (msg == WM_NCDESTROY) {
     RemoveWindowSubclass(hwnd, &WebViewPlusWindowSubclassProc, subclass_id);
   }
@@ -409,6 +644,30 @@ LRESULT CALLBACK WebViewPlusWindowSubclassProc(HWND hwnd, UINT msg,
 }
 
 bool g_window_subclassed = false;
+
+// Minuteries du redimensionnement fluide. `SetTimer(nullptr, ...)` : pas de
+// fenêtre associée (le `message_hwnd_` d'une instance peut changer quand elle
+// adopte le contrôleur de réserve) ; `DispatchMessage` appelle cette fonction,
+// y compris pendant la boucle modale de redimensionnement de la fenêtre.
+void CALLBACK ResizeTimerProc(HWND, UINT, UINT_PTR timer_id, DWORD) {
+  for (auto& entry : g_instances) entry.second->OnResizeTimer(timer_id);
+}
+
+// Même stratégie que Linux (`linux/rendering/texture_bridge_linux.cc`).
+// Chaque `put_Bounds` à une nouvelle taille = relayout + repeint complet de la
+// page par WebView2, puis une nouvelle capture. Pendant un redimensionnement
+// continu, Dart envoie une taille à chaque frame : tout appliquer = saccades.
+//  - La texture est affichée à sa taille native, alignée en haut à gauche et
+//    rognée (`_buildWindowsTexture` côté Dart) : des bornes PLUS GRANDES que
+//    le widget sont donc invisibles au-delà.
+//  - En live resize, on ne rétrécit pas à chaque frame, et on agrandit d'un
+//    coup avec une marge (`kGrowSlackDip`) : plus de bande vide au bord.
+//  - Relayout « exact » au plus toutes les `kLiveReflowMs`, puis un dernier à
+//    la fin (`kSettleMs` sans mouvement, ou WM_EXITSIZEMOVE).
+constexpr ULONGLONG kLiveResizeGapMs = 250;  // 2 changements < 250 ms = live
+constexpr UINT kLiveReflowMs = 100;          // ~10 relayouts/s max en live
+constexpr UINT kSettleMs = 140;              // fin du live resize
+constexpr double kGrowSlackDip = 160.0;      // marge d'agrandissement (px logiques)
 
 void EnsureWindowSubclassed(HWND top_level_hwnd) {
   if (g_window_subclassed || !top_level_hwnd) return;
@@ -551,6 +810,17 @@ WebViewPlusInstance::WebViewPlusInstance(
             InjectCssFromUrl(BuildAssetUrl(std::get<std::string>(it->second)));
           }
           result->Success();
+        } else if (method == "setContextMenuItems") {
+          const EncodableValue* list_value = args ? FindKey(*args, "items") : nullptr;
+          if (const auto* list =
+                  list_value ? std::get_if<EncodableList>(list_value) : nullptr) {
+            SetContextMenuItems(*list);
+          }
+          result->Success();
+        } else if (method == "ready" || method == "requestFocus") {
+          // `ready` : pas de file d'attente d'événements côté Windows.
+          // `requestFocus` : le focus est géré par le FocusNode Flutter.
+          result->Success();
         } else if (method == "reload") {
           if (webview_) webview_->Reload();
           result->Success();
@@ -572,11 +842,11 @@ WebViewPlusInstance::WebViewPlusInstance(
           result->NotImplemented();
         }
       });
-
-  InitializeWebView2();
 }
 
 WebViewPlusInstance::~WebViewPlusInstance() {
+  *alive_ = false;
+  KillResizeTimers();
   if (texture_id_ >= 0) {
     registrar_->texture_registrar()->UnregisterTexture(texture_id_);
   }
@@ -661,6 +931,18 @@ void WebViewPlusInstance::RegisterTexture() {
 
   texture_id_ =
       registrar_->texture_registrar()->RegisterTexture(flutter_texture_.get());
+  // Taille réelle de la texture -> Dart (via le thread plateforme).
+  if (registrar_->GetView()) {
+    HWND top = registrar_->GetView()->GetNativeWindow();
+    const int64_t id = view_id_;
+    texture_bridge_->SetOnSurfaceSizeChanged([top, id](Size size) {
+      auto* m = new TextureSizeMessage{id, size.width, size.height};
+      if (!PostMessageW(top, TextureSizeWindowMessage(), 0,
+                        reinterpret_cast<LPARAM>(m))) {
+        delete m;
+      }
+    });
+  }
   texture_bridge_->SetOnFrameAvailable([this]() {
     registrar_->texture_registrar()->MarkTextureFrameAvailable(texture_id_);
   });
@@ -681,13 +963,20 @@ void WebViewPlusInstance::InitializeWebView2() {
       return;
     }
 
-    env->CreateCoreWebView2CompositionController(
-        message_hwnd_,
-        Microsoft::WRL::Callback<
-            ICoreWebView2CreateCoreWebView2CompositionControllerCompletedHandler>(
-            [this, on_failure](
+    auto on_controller =
+            [this, on_failure, alive = alive_](
                 HRESULT result,
                 ICoreWebView2CompositionController* controller) -> HRESULT {
+              if (!*alive) {
+                // Instance détruite pendant la création : on referme le
+                // contrôleur orphelin plutôt que de le laisser fuir.
+                Microsoft::WRL::ComPtr<ICoreWebView2Controller> orphan;
+                if (controller &&
+                    SUCCEEDED(controller->QueryInterface(IID_PPV_ARGS(&orphan)))) {
+                  orphan->Close();
+                }
+                return S_OK;
+              }
               if (FAILED(result) || controller == nullptr) {
                 on_failure("CreateCoreWebView2CompositionController failed");
                 return S_OK;
@@ -812,6 +1101,7 @@ void WebViewPlusInstance::InitializeWebView2() {
 
               ApplySettings(initial_settings_);
               SetScrollbarTheme(scrollbar_theme_);
+              SetupResourceInterception();
 
               EventRegistrationToken token;
               webview_->add_WebMessageReceived(
@@ -949,18 +1239,20 @@ void WebViewPlusInstance::InitializeWebView2() {
                             args->put_Handled(TRUE);
                             return S_OK;
                           }
-                          if (!disable_long_press_links_) return S_OK;
 
                           Microsoft::WRL::ComPtr<ICoreWebView2ContextMenuTarget>
                               target;
                           args->get_ContextMenuTarget(&target);
-                          if (target) {
+                          if (disable_long_press_links_ && target) {
                             BOOL has_link = FALSE;
                             target->get_HasLinkUri(&has_link);
                             if (has_link) {
                               args->put_Handled(TRUE);
+                              return S_OK;
                             }
                           }
+
+                          CustomizeContextMenu(args);
                           return S_OK;
                         })
                         .Get(),
@@ -991,44 +1283,315 @@ void WebViewPlusInstance::InitializeWebView2() {
                 on_ready_(texture_id_);
               }
               return S_OK;
-            })
+            };
+
+    // Adopte le contrôleur de réserve s'il est prêt pour ce dossier de
+    // données (voir `CreateSpareController`).
+    if (g_spare.ready && g_spare.composition &&
+        g_spare.folder == Utf8ToWide(user_data_folder_)) {
+      if (message_hwnd_) DestroyWindow(message_hwnd_);
+      message_hwnd_ = g_spare.hwnd;
+      auto adopted = g_spare.composition;
+      g_spare = SpareController();
+      on_controller(S_OK, adopted.Get());
+      return;
+    }
+
+    env->CreateCoreWebView2CompositionController(
+        message_hwnd_,
+        Microsoft::WRL::Callback<
+            ICoreWebView2CreateCoreWebView2CompositionControllerCompletedHandler>(
+            on_controller)
             .Get());
   };
 
-  if (user_data_folder_.empty() && g_environment) {
-    init_controller(g_environment);
-    return;
+  AcquireEnvironment(
+      Utf8ToWide(user_data_folder_),
+      [this, alive = alive_, init_controller, on_failure](
+          Microsoft::WRL::ComPtr<ICoreWebView2Environment3> env,
+          const std::string& error) {
+        if (!*alive) return;
+        if (!env) {
+          on_failure(error.empty() ? "WebView2 environment unavailable"
+                                   : error);
+          return;
+        }
+        environment_ = env;
+        init_controller(env);
+      });
+}
+
+void WebViewPlusInstance::SetupResourceInterception() {
+  if (!intercept_resources_ || !webview_ || !environment_) return;
+
+  intercepted_exts_.clear();
+  if (const auto* raw = FindKey(initial_settings_, "interceptedResourceExtensions")) {
+    if (const auto* list = std::get_if<EncodableList>(raw)) {
+      for (const auto& entry : *list) {
+        if (const auto* ext = std::get_if<std::string>(&entry)) {
+          std::wstring wide = Utf8ToWide(*ext);
+          std::transform(wide.begin(), wide.end(), wide.begin(), ::towlower);
+          intercepted_exts_.push_back(wide);
+        }
+      }
+    }
   }
+  if (intercepted_exts_.empty()) return;
 
-  std::wstring u_data_dir = user_data_folder_.empty() ? L"" : Utf8ToWide(user_data_folder_);
+  webview_->AddWebResourceRequestedFilter(
+      L"file:///*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
 
-  CreateCoreWebView2EnvironmentWithOptions(
-      nullptr, 
-      u_data_dir.empty() ? nullptr : u_data_dir.c_str(),
-      nullptr,
-      Microsoft::WRL::Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
-          [init_controller, on_failure, u_data_dir](HRESULT result,
-                                          ICoreWebView2Environment* env)
-              -> HRESULT {
-            if (!env) {
-              on_failure("WebView2 environment creation failed");
+  EventRegistrationToken token;
+  webview_->add_WebResourceRequested(
+      Microsoft::WRL::Callback<ICoreWebView2WebResourceRequestedEventHandler>(
+          [this, alive = alive_](
+              ICoreWebView2*,
+              ICoreWebView2WebResourceRequestedEventArgs* args) -> HRESULT {
+            if (!*alive || !channel_) return S_OK;
+
+            // Documents (page principale, iframes) : jamais interceptés.
+            COREWEBVIEW2_WEB_RESOURCE_CONTEXT context;
+            args->get_ResourceContext(&context);
+            if (context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT) {
               return S_OK;
             }
 
-            Microsoft::WRL::ComPtr<ICoreWebView2Environment3> env3;
-            if (FAILED(env->QueryInterface(IID_PPV_ARGS(&env3))) || !env3) {
-              on_failure("ICoreWebView2Environment3 unavailable");
+            Microsoft::WRL::ComPtr<ICoreWebView2WebResourceRequest> request;
+            if (FAILED(args->get_Request(&request)) || !request) return S_OK;
+            LPWSTR raw_method = nullptr;
+            request->get_Method(&raw_method);
+            std::wstring method = raw_method ? raw_method : L"";
+            if (raw_method) CoTaskMemFree(raw_method);
+            if (method != L"GET") return S_OK;
+
+            LPWSTR raw_uri = nullptr;
+            request->get_Uri(&raw_uri);
+            std::wstring uri = raw_uri ? raw_uri : L"";
+            if (raw_uri) CoTaskMemFree(raw_uri);
+
+            std::wstring path = FileUriToPath(uri);
+            if (path.empty()) return S_OK;
+            size_t dot = path.find_last_of(L'.');
+            if (dot == std::wstring::npos) return S_OK;
+            std::wstring ext = path.substr(dot + 1);
+            std::transform(ext.begin(), ext.end(), ext.begin(), ::towlower);
+            if (std::find(intercepted_exts_.begin(), intercepted_exts_.end(),
+                          ext) == intercepted_exts_.end()) {
               return S_OK;
             }
 
-            if (u_data_dir.empty()) {
-              g_environment = env3;
+            // Lecture du fichier d'origine.
+            std::vector<uint8_t> original;
+            {
+              HANDLE file = CreateFileW(path.c_str(), GENERIC_READ,
+                                        FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                                        FILE_ATTRIBUTE_NORMAL, nullptr);
+              if (file == INVALID_HANDLE_VALUE) return S_OK;
+              LARGE_INTEGER size{};
+              if (GetFileSizeEx(file, &size) && size.QuadPart > 0 &&
+                  size.QuadPart < (256ll << 20)) {
+                original.resize(static_cast<size_t>(size.QuadPart));
+                DWORD read = 0;
+                if (!ReadFile(file, original.data(),
+                              static_cast<DWORD>(original.size()), &read,
+                              nullptr) ||
+                    read != original.size()) {
+                  original.clear();
+                }
+              }
+              CloseHandle(file);
             }
+            if (original.empty()) return S_OK;
 
-            init_controller(env3);
+            // Réponse différée : Dart décide (`null` = ressource inchangée).
+            Microsoft::WRL::ComPtr<ICoreWebView2Deferral> deferral;
+            if (FAILED(args->GetDeferral(&deferral)) || !deferral) return S_OK;
+            Microsoft::WRL::ComPtr<ICoreWebView2WebResourceRequestedEventArgs>
+                args_ref(args);
+
+            EncodableMap payload;
+            payload[EncodableValue("url")] = EncodableValue(WideToUtf8(uri));
+            payload[EncodableValue("data")] = EncodableValue(Base64Encode(original));
+
+            auto result_handler =
+                std::make_unique<flutter::MethodResultFunctions<EncodableValue>>(
+                    // success
+                    [this, alive, deferral, args_ref, ext](
+                        const EncodableValue* value) {
+                      if (*alive && environment_ && value) {
+                        if (const auto* encoded = std::get_if<std::string>(value)) {
+                          std::vector<uint8_t> bytes = Base64Decode(*encoded);
+                          if (!bytes.empty()) {
+                            HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, bytes.size());
+                            Microsoft::WRL::ComPtr<IStream> stream;
+                            if (mem) {
+                              void* dst = GlobalLock(mem);
+                              if (dst) {
+                                memcpy(dst, bytes.data(), bytes.size());
+                                GlobalUnlock(mem);
+                              }
+                              if (!dst || FAILED(CreateStreamOnHGlobal(mem, TRUE, &stream))) {
+                                GlobalFree(mem);
+                                stream.Reset();
+                              }
+                            }
+                            if (stream) {
+                              std::wstring headers =
+                                  std::wstring(L"Content-Type: ") +
+                                  MimeForExtension(ext) +
+                                  L"\r\nAccess-Control-Allow-Origin: *";
+                              Microsoft::WRL::ComPtr<ICoreWebView2WebResourceResponse> response;
+                              if (SUCCEEDED(environment_->CreateWebResourceResponse(
+                                      stream.Get(), 200, L"OK", headers.c_str(),
+                                      &response)) && response) {
+                                args_ref->put_Response(response.Get());
+                              }
+                            }
+                          }
+                        }
+                      }
+                      deferral->Complete();
+                    },
+                    // error
+                    [deferral](const std::string&, const std::string&,
+                               const EncodableValue*) { deferral->Complete(); },
+                    // not implemented
+                    [deferral]() { deferral->Complete(); });
+
+            channel_->InvokeMethod(
+                "onLoadResource",
+                std::make_unique<EncodableValue>(std::move(payload)),
+                std::move(result_handler));
             return S_OK;
           })
-          .Get());
+          .Get(),
+      &token);
+}
+
+void WebViewPlusInstance::SetContextMenuItems(const EncodableList& items) {
+  custom_menu_items_.clear();
+  for (const auto& value : items) {
+    const auto* entry = std::get_if<EncodableMap>(&value);
+    if (!entry) continue;
+    const auto* id = FindKey(*entry, "id");
+    const auto* name = FindKey(*entry, "name");
+    const auto* id_str = id ? std::get_if<std::string>(id) : nullptr;
+    const auto* name_str = name ? std::get_if<std::string>(name) : nullptr;
+    if (!id_str || !name_str) continue;
+
+    CustomMenuItem item;
+    item.id = *id_str;
+    item.name = Utf8ToWide(*name_str);
+    if (const auto* icon = FindKey(*entry, "icon")) {
+      if (const auto* bytes = std::get_if<std::vector<uint8_t>>(icon)) {
+        item.icon_png = *bytes;
+      }
+    }
+    custom_menu_items_.push_back(std::move(item));
+  }
+}
+
+void WebViewPlusInstance::CustomizeContextMenu(
+    ICoreWebView2ContextMenuRequestedEventArgs* args) {
+  Microsoft::WRL::ComPtr<ICoreWebView2ContextMenuItemCollection> items;
+  if (FAILED(args->get_MenuItems(&items)) || !items) return;
+
+  // 1) Retire les éléments par défaut désactivés (copy, cut, paste,
+  //    selectAll : voir `DefaultContextMenuItem` côté Dart).
+  if (!disabled_default_menu_items_.empty()) {
+    UINT32 count = 0;
+    items->get_Count(&count);
+    for (UINT32 i = count; i > 0; --i) {
+      Microsoft::WRL::ComPtr<ICoreWebView2ContextMenuItem> item;
+      if (FAILED(items->GetValueAtIndex(i - 1, &item)) || !item) continue;
+      LPWSTR raw_name = nullptr;
+      if (FAILED(item->get_Name(&raw_name)) || !raw_name) continue;
+      std::wstring name = raw_name;
+      CoTaskMemFree(raw_name);
+      std::transform(name.begin(), name.end(), name.begin(), ::towlower);
+      if (std::find(disabled_default_menu_items_.begin(),
+                    disabled_default_menu_items_.end(),
+                    name) != disabled_default_menu_items_.end()) {
+        items->RemoveValueAtIndex(i - 1);
+      }
+    }
+  }
+
+  if (custom_menu_items_.empty() || !environment_) return;
+  Microsoft::WRL::ComPtr<ICoreWebView2Environment9> env9;
+  if (FAILED(environment_.As(&env9)) || !env9) return;
+
+  // Texte sélectionné au moment de l'ouverture du menu, renvoyé à Dart.
+  std::wstring selection;
+  Microsoft::WRL::ComPtr<ICoreWebView2ContextMenuTarget> target;
+  if (SUCCEEDED(args->get_ContextMenuTarget(&target)) && target) {
+    LPWSTR raw_selection = nullptr;
+    if (SUCCEEDED(target->get_SelectionText(&raw_selection)) && raw_selection) {
+      selection = raw_selection;
+      CoTaskMemFree(raw_selection);
+    }
+  }
+
+  // 2) Séparateur puis éléments personnalisés, en fin de menu.
+  UINT32 count = 0;
+  items->get_Count(&count);
+  if (count > 0) {
+    Microsoft::WRL::ComPtr<ICoreWebView2ContextMenuItem> separator;
+    if (SUCCEEDED(env9->CreateContextMenuItem(
+            L"", nullptr, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR,
+            &separator)) &&
+        separator) {
+      items->InsertValueAtIndex(count++, separator.Get());
+    }
+  }
+
+  for (const auto& custom : custom_menu_items_) {
+    // Icône : flux mémoire contenant le PNG envoyé par Dart.
+    Microsoft::WRL::ComPtr<IStream> icon_stream;
+    if (!custom.icon_png.empty()) {
+      HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, custom.icon_png.size());
+      if (mem) {
+        void* dst = GlobalLock(mem);
+        if (dst) {
+          memcpy(dst, custom.icon_png.data(), custom.icon_png.size());
+          GlobalUnlock(mem);
+          if (FAILED(CreateStreamOnHGlobal(mem, TRUE, &icon_stream))) {
+            GlobalFree(mem);
+            icon_stream.Reset();
+          }
+        } else {
+          GlobalFree(mem);
+        }
+      }
+    }
+
+    Microsoft::WRL::ComPtr<ICoreWebView2ContextMenuItem> menu_item;
+    if (FAILED(env9->CreateContextMenuItem(
+            custom.name.c_str(), icon_stream.Get(),
+            COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND, &menu_item)) ||
+        !menu_item) {
+      continue;
+    }
+
+    EventRegistrationToken token;
+    menu_item->add_CustomItemSelected(
+        Microsoft::WRL::Callback<ICoreWebView2CustomItemSelectedEventHandler>(
+            [this, alive = alive_, id = custom.id, selection](
+                ICoreWebView2ContextMenuItem*, IUnknown*) -> HRESULT {
+              if (!*alive || !channel_) return S_OK;
+              EncodableMap payload;
+              payload[EncodableValue("id")] = EncodableValue(id);
+              payload[EncodableValue("text")] =
+                  EncodableValue(WideToUtf8(selection));
+              channel_->InvokeMethod(
+                  "onContextMenuAction",
+                  std::make_unique<EncodableValue>(std::move(payload)));
+              return S_OK;
+            })
+            .Get(),
+        &token);
+    items->InsertValueAtIndex(count++, menu_item.Get());
+  }
 }
 
 void WebViewPlusInstance::ApplySettings(const EncodableMap& settings) {
@@ -1047,6 +1610,19 @@ void WebViewPlusInstance::ApplySettings(const EncodableMap& settings) {
 
   disable_long_press_links_ =
       GetBoolOr(settings, "disableLongPressContextMenuOnLinks", false);
+
+  disabled_default_menu_items_.clear();
+  if (const auto* raw = FindKey(settings, "disabledDefaultContextMenuItems")) {
+    if (const auto* list = std::get_if<EncodableList>(raw)) {
+      for (const auto& entry : *list) {
+        if (const auto* name = std::get_if<std::string>(&entry)) {
+          std::wstring wide = Utf8ToWide(*name);
+          std::transform(wide.begin(), wide.end(), wide.begin(), ::towlower);
+          disabled_default_menu_items_.push_back(wide);
+        }
+      }
+    }
+  }
 
   core_settings->put_AreDevToolsEnabled(
       GetBoolOr(settings, "isInspectable", false) ? TRUE : FALSE);
@@ -1639,25 +2215,156 @@ void WebViewPlusInstance::SetSize(double width, double height,
   if (!controller_ || !surface_visual_ || width <= 0 || height <= 0) {
     return;
   }
+  if (scale_factor <= 0) scale_factor = 1.0;
 
-  scale_factor_ = static_cast<float>(scale_factor);
-  const auto scaled_width = static_cast<float>(width * scale_factor);
-  const auto scaled_height = static_cast<float>(height * scale_factor);
+  // Arrondi vers le haut (avec une tolérance pour les erreurs flottantes) :
+  // la page couvre toujours tout le widget, jamais 1 px de vide au bord.
+  const LONG target_w =
+      static_cast<LONG>(std::ceil(width * scale_factor - 0.01));
+  const LONG target_h =
+      static_cast<LONG>(std::ceil(height * scale_factor - 0.01));
+  if (target_w <= 0 || target_h <= 0) return;
 
-  RECT bounds;
-  bounds.left = 0;
-  bounds.top = 0;
-  bounds.right = static_cast<LONG>(scaled_width);
-  bounds.bottom = static_cast<LONG>(scaled_height);
+  // L'échelle n'est réappliquée que si elle change (chaque appel pouvait
+  // relancer une rastérisation complète).
+  const float new_scale = static_cast<float>(scale_factor);
+  const bool scale_changed = !scale_applied_ || new_scale != scale_factor_;
+  if (scale_changed) {
+    scale_factor_ = new_scale;
+    controller_->put_RasterizationScale(scale_factor_);
+    scale_applied_ = true;
+  }
 
-  surface_visual_->put_Size({scaled_width, scaled_height});
-  controller_->put_RasterizationScale(scale_factor_);
+  const bool size_changed =
+      target_w != target_width_ || target_h != target_height_;
+  const bool first = applied_width_ == 0 || applied_height_ == 0;
+  target_width_ = target_w;
+  target_height_ = target_h;
+
+  if (first || scale_changed) {
+    // Premier affichage / changement d'écran (DPI) : taille exacte tout de
+    // suite.
+    KillResizeTimers();
+    live_resize_ = false;
+    ApplyBounds(target_w, target_h);
+  } else if (size_changed) {
+    const ULONGLONG now = GetTickCount64();
+    if (!live_resize_ &&
+        (in_size_move_ || now - last_size_change_ms_ < kLiveResizeGapMs)) {
+      EnterLiveResize();
+    }
+    last_size_change_ms_ = now;
+
+    if (!live_resize_) {
+      // Changement isolé (layout Flutter, maximisation...) : appliqué tel quel.
+      ApplyBounds(target_w, target_h);
+    } else {
+      const LONG slack =
+          static_cast<LONG>(std::lround(kGrowSlackDip * scale_factor_));
+      ApplyBounds(target_w > applied_width_ ? target_w + slack : applied_width_,
+                  target_h > applied_height_ ? target_h + slack
+                                             : applied_height_);
+      EnterLiveResize();  // prolonge le live resize
+    }
+  }
+
+  if (texture_bridge_) {
+    texture_bridge_->Start();  // no-op s'il tourne déjà
+  }
+}
+
+void WebViewPlusInstance::ApplyBounds(LONG width, LONG height) {
+  if (!controller_ || !surface_visual_ || width <= 0 || height <= 0) return;
+  if (width == applied_width_ && height == applied_height_) return;
+  applied_width_ = width;
+  applied_height_ = height;
+  last_reflow_ms_ = GetTickCount64();
+
+  surface_visual_->put_Size(
+      {static_cast<float>(width), static_cast<float>(height)});
+  RECT bounds = {0, 0, width, height};
   controller_->put_Bounds(bounds);
 
   if (texture_bridge_) {
     texture_bridge_->NotifySurfaceSizeChanged();
-    texture_bridge_->Start();
   }
+}
+
+void WebViewPlusInstance::EnterLiveResize() {
+  if (!live_resize_) {
+    live_resize_ = true;
+    tick_ref_width_ = target_width_;
+    tick_ref_height_ = target_height_;
+  }
+  if (live_tick_timer_ == 0) {
+    live_tick_timer_ =
+        SetTimer(nullptr, 0, kLiveReflowMs, &ResizeTimerProc);
+  }
+  // Avec hWnd == nullptr, repasser l'identifiant existant réarme la minuterie.
+  settle_timer_ = SetTimer(nullptr, settle_timer_, kSettleMs, &ResizeTimerProc);
+}
+
+void WebViewPlusInstance::SettleResize() {
+  KillResizeTimers();
+  live_resize_ = false;
+  if (target_width_ > 0 && target_height_ > 0) {
+    ApplyBounds(target_width_, target_height_);
+  }
+}
+
+void WebViewPlusInstance::KillResizeTimers() {
+  if (live_tick_timer_ != 0) {
+    KillTimer(nullptr, live_tick_timer_);
+    live_tick_timer_ = 0;
+  }
+  if (settle_timer_ != 0) {
+    KillTimer(nullptr, settle_timer_);
+    settle_timer_ = 0;
+  }
+}
+
+void WebViewPlusInstance::OnResizeTimer(UINT_PTR timer_id) {
+  if (timer_id == 0) return;
+  if (timer_id == settle_timer_) {
+    SettleResize();
+    return;
+  }
+  if (timer_id != live_tick_timer_) return;
+  if (!live_resize_) {
+    KillResizeTimers();
+    return;
+  }
+  // Relayout « presque exact » : marge dans le sens où le widget grandit,
+  // taille exacte dans le sens où il rétrécit (le texte se réorganise).
+  const bool growing_w = target_width_ > tick_ref_width_;
+  const bool growing_h = target_height_ > tick_ref_height_;
+  tick_ref_width_ = target_width_;
+  tick_ref_height_ = target_height_;
+  const LONG slack =
+      static_cast<LONG>(std::lround(kGrowSlackDip * scale_factor_));
+  const LONG w = growing_w ? target_width_ + slack : target_width_;
+  const LONG h = growing_h ? target_height_ + slack : target_height_;
+  if ((w != applied_width_ || h != applied_height_) &&
+      GetTickCount64() - last_reflow_ms_ >= kLiveReflowMs) {
+    ApplyBounds(w, h);
+  }
+}
+
+void WebViewPlusInstance::BeginSizeMove() { in_size_move_ = true; }
+
+void WebViewPlusInstance::EndSizeMove() {
+  in_size_move_ = false;
+  // Bord relâché : taille exacte immédiatement, sans attendre `kSettleMs`.
+  if (live_resize_) SettleResize();
+}
+
+void WebViewPlusInstance::NotifyTextureSize(size_t width, size_t height) {
+  if (!channel_) return;
+  EncodableMap payload;
+  payload[EncodableValue("width")] = EncodableValue(static_cast<int64_t>(width));
+  payload[EncodableValue("height")] = EncodableValue(static_cast<int64_t>(height));
+  channel_->InvokeMethod("onTextureSize",
+                         std::make_unique<EncodableValue>(std::move(payload)));
 }
 
 void WebViewPlusInstance::SetCursorPos(double x, double y) {
@@ -1780,6 +2487,14 @@ std::string WebViewPlusInstance::CursorKindFromHandle(HCURSOR cursor) {
 void WebViewPlusPluginCApi::RegisterWithRegistrar(
     flutter::PluginRegistrarWindows* registrar) {
   auto plugin = std::make_unique<WebViewPlusPluginCApi>(registrar);
+
+  // Préchauffage : initialise la plateforme (D3D, compositeur) et démarre
+  // l'environnement WebView2 par défaut dès le lancement de l'app, pour que
+  // la première Webview n'ait plus à payer ce coût (~1 s) à son ouverture.
+  if (EnsurePlatform()) {
+    AcquireEnvironment(L"", [](Microsoft::WRL::ComPtr<ICoreWebView2Environment3>,
+                               const std::string&) {});
+  }
 
   auto global_channel = std::make_unique<flutter::MethodChannel<EncodableValue>>(
       registrar->messenger(), "plugins.noam.me/webview_plus_windows",
@@ -1907,7 +2622,22 @@ void WebViewPlusPluginCApi::RegisterWithRegistrar(
                 (*shared_result)->Error("creation_failed", message);
               });
 
+          instance->SetInterceptResources(
+              GetBoolOr(*args, "hasLoadResourceCallback", false));
+
+          auto menu_it = args->find(EncodableValue(std::string("contextMenuItems")));
+          if (menu_it != args->end()) {
+            if (const auto* list = std::get_if<EncodableList>(&menu_it->second)) {
+              instance->SetContextMenuItems(*list);
+            }
+          }
+
+          // `Start()` APRÈS les réglages ci-dessus : avec un environnement
+          // en cache / un contrôleur de réserve, l'initialisation peut se
+          // terminer de façon synchrone.
+          WebViewPlusInstance* raw_instance = instance.get();
           g_instances[view_id] = std::move(instance);
+          raw_instance->Start();
         } else if (method == "setSize") {
           auto width_it = args->find(EncodableValue(std::string("width")));
           auto height_it = args->find(EncodableValue(std::string("height")));
@@ -1989,7 +2719,7 @@ void WebViewPlusPluginCApi::RegisterWithRegistrar(
       &flutter::StandardMethodCodec::GetInstance());
 
   info_channel->SetMethodCallHandler(
-      [](const MethodCall<EncodableValue>& call,
+      [registrar](const MethodCall<EncodableValue>& call,
          std::unique_ptr<MethodResult<EncodableValue>> result) {
         const std::string& method = call.method_name();
 
@@ -2025,7 +2755,27 @@ void WebViewPlusPluginCApi::RegisterWithRegistrar(
         std::shared_ptr<MethodResult<EncodableValue>> shared_result(
             result.release());
 
-        if (method == "clearCache") {
+        if (method == "prewarm" || method == "warmUp") {
+          // Préchauffe l'environnement WebView2 du dossier de données voulu
+          // + un contrôleur de réserve (processus de rendu démarré). Voir
+          // `WebViewEnvironment.create` / `WebviewPlusPreloader.warmUp`.
+          std::wstring folder = g_last_prewarm_folder;
+          if (const auto* a = std::get_if<EncodableMap>(call.arguments())) {
+            if (const auto* v = FindKey(*a, "userDataFolder")) {
+              if (const auto* str = std::get_if<std::string>(v)) {
+                folder = Utf8ToWide(*str);
+              }
+            }
+          }
+          g_last_prewarm_folder = folder;
+          if (EnsurePlatform()) {
+            HWND top = registrar->GetView()
+                           ? registrar->GetView()->GetNativeWindow()
+                           : nullptr;
+            CreateSpareController(top, folder);
+          }
+          shared_result->Success();
+        } else if (method == "clearCache") {
           clear_data(static_cast<COREWEBVIEW2_BROWSING_DATA_KINDS>(
                          COREWEBVIEW2_BROWSING_DATA_KINDS_DISK_CACHE |
                          COREWEBVIEW2_BROWSING_DATA_KINDS_CACHE_STORAGE),
@@ -2083,4 +2833,4 @@ WebViewPlusPluginCApi::WebViewPlusPluginCApi(
 
 WebViewPlusPluginCApi::~WebViewPlusPluginCApi() {}
 
-}  // namespace webview_plus
+}  // namespace webview_plus

@@ -46,6 +46,11 @@ class WebviewPlusPlatformView: WKWebView {
     // -- Réglages dérivés de `initialSettings` ------------------------------
     private var disableContextMenu = false
 
+    /// Éléments personnalisés du menu du clic droit (`ContextMenuItem` côté
+    /// Dart) et entrées par défaut masquées (`disabledDefaultContextMenuItems`).
+    private var customContextMenuItems: [(id: String, name: String, icon: NSImage?)] = []
+    private var disabledDefaultContextMenuItems: Set<String> = []
+
     /// Voir `WebviewSettings.disableRightClickSelection` : le clic droit (et
     /// Ctrl+clic) n'est plus transmis à WebKit, qui ne sélectionne donc
     /// plus le mot sous le curseur avant d'ouvrir le menu contextuel.
@@ -361,6 +366,11 @@ class WebviewPlusPlatformView: WKWebView {
         }
 
         disableContextMenu = (settings?["disableContextMenu"] as? Bool) ?? false
+        disabledDefaultContextMenuItems =
+            Set((settings?["disabledDefaultContextMenuItems"] as? [String]) ?? [])
+        if let items = creationParams?["contextMenuItems"] as? [[String: Any]] {
+            customContextMenuItems = Self.parseContextMenuItems(items)
+        }
         disableRightClickSelection = (settings?["disableRightClickSelection"] as? Bool) ?? false
         disableLongPressLinks = (settings?["disableLongPressContextMenuOnLinks"] as? Bool) ?? false
         disablePrinting = (settings?["disablePrinting"] as? Bool) ?? false
@@ -546,6 +556,62 @@ class WebviewPlusPlatformView: WKWebView {
             return
         }
         super.willOpenMenu(menu, with: event)
+        customizeContextMenu(menu)
+    }
+
+    // MARK: - Éléments personnalisés du menu (`ContextMenuItem`)
+
+    private static func parseContextMenuItems(_ raw: [[String: Any]]) -> [(id: String, name: String, icon: NSImage?)] {
+        return raw.compactMap { entry in
+            guard let id = entry["id"] as? String, let name = entry["name"] as? String else { return nil }
+            var icon: NSImage?
+            if let typed = entry["icon"] as? FlutterStandardTypedData {
+                icon = NSImage(data: typed.data)
+                // Les PNG sont rendus à 2x côté Dart : taille logique 16 pt.
+                icon?.size = NSSize(width: 16, height: 16)
+            }
+            return (id: id, name: name, icon: icon)
+        }
+    }
+
+    /// Retire les entrées par défaut désactivées (copier/couper/coller/tout
+    /// sélectionner) puis ajoute les éléments personnalisés en fin de menu.
+    private func customizeContextMenu(_ menu: NSMenu) {
+        if !disabledDefaultContextMenuItems.isEmpty {
+            for item in menu.items.reversed() {
+                let key = item.action.map { NSStringFromSelector($0) } ?? ""
+                let kind: String?
+                switch key {
+                case "copy:": kind = "copy"
+                case "cut:": kind = "cut"
+                case "paste:": kind = "paste"
+                case "selectAll:": kind = "selectAll"
+                default: kind = nil
+                }
+                if let kind = kind, disabledDefaultContextMenuItems.contains(kind) {
+                    menu.removeItem(item)
+                }
+            }
+        }
+
+        guard !customContextMenuItems.isEmpty else { return }
+        if !menu.items.isEmpty { menu.addItem(.separator()) }
+        for custom in customContextMenuItems {
+            let item = NSMenuItem(title: custom.name, action: #selector(customContextMenuItemSelected(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = custom.id
+            item.image = custom.icon
+            menu.addItem(item)
+        }
+    }
+
+    @objc private func customContextMenuItemSelected(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String else { return }
+        evaluateJavaScript("window.getSelection ? window.getSelection().toString() : '';") {
+            [weak self] value, _ in
+            let text = value as? String ?? ""
+            self?.channel.invokeMethod("onContextMenuAction", arguments: ["id": id, "text": text])
+        }
     }
 
     // MARK: - Pont JS <-> Dart
@@ -921,6 +987,19 @@ class WebviewPlusPlatformView: WKWebView {
                 return
             }
             injectCssFromUrl(assetUrl(assetFilePath))
+            result(nil)
+
+        case "ready":
+            // Pas de file d'attente d'événements côté macOS.
+            result(nil)
+
+        case "setContextMenuItems":
+            if let args = call.arguments as? [String: Any],
+               let items = args["items"] as? [[String: Any]] {
+                customContextMenuItems = Self.parseContextMenuItems(items)
+            } else {
+                customContextMenuItems = []
+            }
             result(nil)
 
         case "requestFocus":

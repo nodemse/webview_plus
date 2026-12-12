@@ -70,6 +70,12 @@ typedef struct {
   gchar *selection_text_css_color;
   gboolean disable_printing;
 
+  // Éléments personnalisés du menu contextuel (liste FlValue de maps
+  // {id, name}, voir `ContextMenuItem` côté Dart) et masque des entrées par
+  // défaut désactivées (bit0 copy, bit1 cut, bit2 paste, bit3 selectAll).
+  FlValue *context_menu_items;
+  gint disabled_default_items;
+
   // `onLoadResource` (voir `WebviewSettings.interceptedResourceExtensions`) :
   // actif seulement si Dart a fourni le callback.
   gboolean intercept_resources;

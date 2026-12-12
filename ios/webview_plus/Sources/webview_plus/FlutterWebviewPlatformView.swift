@@ -51,7 +51,7 @@ class WebviewPlusPlatformView: NSObject, FlutterPlatformView {
     private var disabledDefaultContextMenuItems: Set<String> = []
 
     // -- Éléments personnalisés du menu contextuel (`ContextMenuItem`) ------
-    private var customContextMenuItems: [(id: String, name: String)] = []
+    private var customContextMenuItems: [(id: String, name: String, icon: UIImage?)] = []
 
     // Empêche de renvoyer `onNavigationRequest` pour les navigations que
     // l'on a nous-mêmes déclenchées suite à une validation Dart (ou via
@@ -193,10 +193,15 @@ class WebviewPlusPlatformView: NSObject, FlutterPlatformView {
         Self.liveInstances.remove(self)
     }
 
-    private static func parseContextMenuItems(_ raw: [[String: Any]]) -> [(id: String, name: String)] {
+    private static func parseContextMenuItems(_ raw: [[String: Any]]) -> [(id: String, name: String, icon: UIImage?)] {
         return raw.compactMap { entry in
             guard let id = entry["id"] as? String, let name = entry["name"] as? String else { return nil }
-            return (id: id, name: name)
+            // `icon` : octets PNG envoyés par Dart (FlutterStandardTypedData).
+            var icon: UIImage?
+            if let typed = entry["icon"] as? FlutterStandardTypedData {
+                icon = UIImage(data: typed.data, scale: UIScreen.main.scale)
+            }
+            return (id: id, name: name, icon: icon)
         }
     }
 
@@ -738,7 +743,7 @@ extension WebviewPlusPlatformView: WKUIDelegate {
             guard let self = self else { return UIMenu(children: suggestedActions) }
 
             let customActions = self.customContextMenuItems.map { item -> UIAction in
-                UIAction(title: item.name) { [weak self] _ in
+                UIAction(title: item.name, image: item.icon) { [weak self] _ in
                     self?.invokeCustomContextMenuAction(id: item.id)
                 }
             }

@@ -26,6 +26,9 @@ public class WebviewPlusPlugin: NSObject, FlutterPlugin {
         clearWebsiteData(ofTypes: [WKWebsiteDataTypeCookies], result: result)
       case "clearAllData":
         clearWebsiteData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), result: result)
+      case "warmUp":
+        WebviewPlusPlugin.warmUpWebKit()
+        result(nil)
       case "setWebContentsDebuggingEnabled":
         let args = call.arguments as? [String: Any]
         let enabled = (args?["enabled"] as? Bool) ?? true
@@ -35,6 +38,18 @@ public class WebviewPlusPlugin: NSObject, FlutterPlugin {
         result(FlutterMethodNotImplemented)
       }
     }
+  }
+
+  /// Préchauffage : une `WKWebView` jetable qui charge `about:blank` fait
+  /// démarrer le processus WebContent AVANT la première vraie Webview (coût
+  /// notable au tout premier affichage). Libérée après quelques secondes.
+  private static var warmView: WKWebView?
+  static func warmUpWebKit() {
+    guard warmView == nil else { return }
+    let view = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
+    view.loadHTMLString("", baseURL: nil)
+    warmView = view
+    DispatchQueue.main.asyncAfter(deadline: .now() + 20) { warmView = nil }
   }
 
   /// Vide les données de `WKWebsiteDataStore.default()` (voir

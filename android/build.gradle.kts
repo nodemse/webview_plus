@@ -2,7 +2,7 @@ group = "me.noam.webview_plus"
 version = "1.0-SNAPSHOT"
 
 buildscript {
-    val kotlinVersion = "2.4.21"
+    val kotlinVersion = "2.5.0"
     repositories {
         google()
         mavenCentral()
@@ -71,5 +71,5 @@ kotlin {
 }
 
 dependencies {
-    implementation("androidx.webkit:webkit:1.17.1")
+    implementation("androidx.webkit:webkit:1.18.0")
 }

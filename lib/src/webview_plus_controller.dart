@@ -239,6 +239,7 @@ class WebviewBaseController implements WebviewPlusController {
   WebviewControllerCallback? _onWindowFocus;
   WebviewControllerCallback? _onWindowBlur;
   WebviewCursorCallback? _onCursorChanged;
+  void Function(int width, int height)? _onTextureSize;
   WebviewFontsLoadedCallback? _onFontsIsLoaded;
   WebviewLoadResourceCallback? _onLoadResource;
   WebviewLoadErrorCallback? _onLoadError;
@@ -265,6 +266,7 @@ class WebviewBaseController implements WebviewPlusController {
     WebviewControllerCallback? onWindowFocus,
     WebviewControllerCallback? onWindowBlur,
     WebviewCursorCallback? onCursorChanged,
+    void Function(int width, int height)? onTextureSize,
     WebviewFontsLoadedCallback? onFontsIsLoaded,
     WebviewLoadResourceCallback? onLoadResource,
     WebviewLoadErrorCallback? onLoadError,
@@ -289,6 +291,7 @@ class WebviewBaseController implements WebviewPlusController {
       .._onWindowFocus = onWindowFocus
       .._onWindowBlur = onWindowBlur
       .._onCursorChanged = onCursorChanged
+      .._onTextureSize = onTextureSize
       .._onFontsIsLoaded = onFontsIsLoaded
       .._onLoadResource = onLoadResource
       .._onLoadError = onLoadError
@@ -395,6 +398,11 @@ class WebviewBaseController implements WebviewPlusController {
 
       case 'onWindowBlur':
         _onWindowBlur?.call(this);
+        return null;
+
+      case 'onTextureSize':
+        final Map<dynamic, dynamic> sz = call.arguments as Map<dynamic, dynamic>;
+        _onTextureSize?.call((sz['width'] as num).toInt(), (sz['height'] as num).toInt());
         return null;
 
       case 'onCursorChanged':

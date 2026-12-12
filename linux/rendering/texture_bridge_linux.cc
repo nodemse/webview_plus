@@ -66,6 +66,31 @@ double scroll_speed_factor() {
 // pendant la transition et réaffichée quand la géométrie s'est stabilisée.
 constexpr guint kResumeQuietMs = 150;          // silence requis avant réaffichage
 constexpr gint64 kResumeMaxUs = 1000 * 1000;   // plafond : jamais masquée > 1 s
+
+// -- Redimensionnement fluide (mode intégré) ---------------------------------
+// Chaque changement de TAILLE du WebKitWebView provoque un relayout + repeint
+// complet de la page dans le processus web. Pendant un redimensionnement de
+// fenêtre, Dart envoie un nouveau rectangle à chaque frame (~60/s) : appliquer
+// chacun = saccades (cf. vidéo). Stratégie :
+//  - la Webview est SOUS la FlView, seule la partie dans le « trou » Dart est
+//    visible : une Webview PLUS GRANDE que le trou est donc invisible au-delà ;
+//  - pendant un redimensionnement continu (« live resize »), la Webview n'est
+//    jamais rétrécie à chaque frame, et quand le trou grandit elle est agrandie
+//    d'un coup avec une marge (`kGrowSlackPx`) : plus de bandes noires au bord,
+//    et un relayout seulement tous les `kGrowSlackPx` pixels ;
+//  - un relayout « exact » est fait au plus toutes les `kLiveReflowMs` pour que
+//    le texte se réorganise progressivement, puis un dernier après
+//    `kSettleMs` sans mouvement ;
+//  - un déplacement seul (même taille) est appliqué immédiatement (simple
+//    déplacement de GdkWindow, sans relayout).
+constexpr gint64 kLiveResizeGapUs = 250 * 1000;  // 2 changements < 250 ms = live
+constexpr guint kLiveReflowMs = 100;             // ~10 relayouts/s max en live
+constexpr guint kSettleMs = 140;                 // fin du live resize
+constexpr int kGrowSlackPx = 160;                // marge d'agrandissement (px logiques)
+
+// Mode texture : même principe (le widget `Texture` Flutter étire l'image en
+// attendant), on limite la fréquence des `gtk_window_resize`.
+constexpr guint kTextureResizeThrottleMs = 80;
 }  // namespace
 
 struct _LinuxTextureBridge {
@@ -97,13 +122,31 @@ struct _LinuxTextureBridge {
   gulong child_position_handler_id;
   gulong window_state_handler_id;
   gulong flview_allocate_handler_id;
-  GdkRectangle rect;    // pixels logiques, relatif à la FlView
+  GdkRectangle rect;    // cible Dart : pixels logiques, relatif à la FlView
+  GdkRectangle alloc;   // allocation réellement appliquée (>= rect en live)
+
+  // Live resize (voir `kLiveResizeGapUs` & co).
+  gboolean live_resize;
+  gint64 last_size_change_us;
+  gint64 last_reflow_us;
+  guint live_tick_id;
+  guint settle_timeout_id;
+  int tick_ref_width;   // taille cible au tick précédent (sens du mouvement)
+  int tick_ref_height;
+  int flview_width;     // dernière taille connue de la FlView
+  int flview_height;
 
   // Visibilité : la Webview n'est affichée que si Dart la dit visible
   // (`dart_visible`) ET qu'aucune transition de fenêtre n'est en cours.
   gboolean dart_visible;
   gboolean has_rect;
-  guint resync_timeout_id;
+
+  // Mode texture : redimensionnement en attente (throttle).
+  int pending_width;
+  int pending_height;
+  int applied_width;
+  int applied_height;
+  guint texture_resize_id;
 
   // Menu contextuel natif ouvert par le dernier clic droit : le relâchement
   // synthétique qui suit doit être absorbé.
@@ -386,8 +429,101 @@ gboolean on_overlay_get_child_position(GtkOverlay *, GtkWidget *widget,
   if (bridge->web_view == nullptr || widget != GTK_WIDGET(bridge->web_view)) {
     return FALSE;
   }
-  *allocation = bridge->rect;
+  // GTK exige une mesure avant toute allocation (sinon avertissement
+  // « Allocating size ... without calling gtk_widget_get_preferred_width »).
+  // La valeur est en cache : coût négligeable.
+  gtk_widget_get_preferred_size(widget, nullptr, nullptr);
+  *allocation = bridge->alloc;
   return TRUE;
+}
+
+// Applique une nouvelle allocation. Aucune `size_request` (qui remonterait un
+// `queue_resize` jusqu'à la fenêtre et re-mesurerait tout l'arbre GTK, FlView
+// comprise) : un simple `queue_allocate` de l'overlay suffit, car la Webview
+// est en `GTK_ALIGN_FILL` et reçoit donc exactement le rectangle fourni par
+// `get-child-position`.
+void apply_alloc(LinuxTextureBridge *bridge, const GdkRectangle &alloc) {
+  const bool same = alloc.x == bridge->alloc.x && alloc.y == bridge->alloc.y &&
+                    alloc.width == bridge->alloc.width &&
+                    alloc.height == bridge->alloc.height;
+  if (same) return;
+  if (alloc.width != bridge->alloc.width ||
+      alloc.height != bridge->alloc.height) {
+    bridge->last_reflow_us = g_get_monotonic_time();
+  }
+  bridge->alloc = alloc;
+  if (bridge->overlay != nullptr) gtk_widget_queue_allocate(bridge->overlay);
+}
+
+int grow_target(int target, int current, int max_extra) {
+  if (target <= current) return current;
+  return target + max_extra;
+}
+
+void stop_live_resize_timers(LinuxTextureBridge *bridge) {
+  if (bridge->live_tick_id != 0) {
+    g_source_remove(bridge->live_tick_id);
+    bridge->live_tick_id = 0;
+  }
+  if (bridge->settle_timeout_id != 0) {
+    g_source_remove(bridge->settle_timeout_id);
+    bridge->settle_timeout_id = 0;
+  }
+}
+
+// Tick périodique pendant le live resize : relayout « presque exact » au plus
+// toutes les `kLiveReflowMs`. Dans le sens où le trou grandit, on garde une
+// marge pour absorber les frames suivantes ; dans le sens où il rétrécit, on
+// colle à la taille cible (le texte se réorganise au bon endroit).
+gboolean on_live_tick(gpointer user_data) {
+  auto *bridge = static_cast<LinuxTextureBridge *>(user_data);
+  if (bridge->stopped || !bridge->live_resize) {
+    bridge->live_tick_id = 0;
+    return G_SOURCE_REMOVE;
+  }
+  const GdkRectangle &r = bridge->rect;
+  const bool growing_w = r.width > bridge->tick_ref_width;
+  const bool growing_h = r.height > bridge->tick_ref_height;
+  bridge->tick_ref_width = r.width;
+  bridge->tick_ref_height = r.height;
+
+  GdkRectangle a = {r.x, r.y, growing_w ? r.width + kGrowSlackPx : r.width,
+                    growing_h ? r.height + kGrowSlackPx : r.height};
+  // Ne jamais découvrir le trou : seulement réduire si l'allocation reste
+  // >= cible (toujours vrai ici), et seulement si ça vaut un relayout.
+  const gint64 now = g_get_monotonic_time();
+  if ((a.width != bridge->alloc.width || a.height != bridge->alloc.height) &&
+      now - bridge->last_reflow_us >= kLiveReflowMs * 1000) {
+    apply_alloc(bridge, a);
+  }
+  return G_SOURCE_CONTINUE;
+}
+
+// Fin du live resize : un seul relayout à la taille exacte.
+gboolean on_settle_timeout(gpointer user_data) {
+  auto *bridge = static_cast<LinuxTextureBridge *>(user_data);
+  bridge->settle_timeout_id = 0;
+  if (bridge->stopped || bridge->web_view == nullptr) return G_SOURCE_REMOVE;
+  bridge->live_resize = FALSE;
+  if (bridge->live_tick_id != 0) {
+    g_source_remove(bridge->live_tick_id);
+    bridge->live_tick_id = 0;
+  }
+  apply_alloc(bridge, bridge->rect);
+  return G_SOURCE_REMOVE;
+}
+
+void enter_live_resize(LinuxTextureBridge *bridge) {
+  if (!bridge->live_resize) {
+    bridge->live_resize = TRUE;
+    bridge->tick_ref_width = bridge->rect.width;
+    bridge->tick_ref_height = bridge->rect.height;
+  }
+  if (bridge->live_tick_id == 0) {
+    bridge->live_tick_id = g_timeout_add(kLiveReflowMs, on_live_tick, bridge);
+  }
+  if (bridge->settle_timeout_id != 0) g_source_remove(bridge->settle_timeout_id);
+  bridge->settle_timeout_id = g_timeout_add(kSettleMs, on_settle_timeout, bridge);
 }
 
 // Place la Webview juste SOUS la FlView mais AU-DESSUS des autres Webviews :
@@ -411,8 +547,9 @@ void apply_visibility(LinuxTextureBridge *bridge) {
   if (want == gtk_widget_get_visible(widget)) return;
   if (want) {
     raise_below_flview(bridge);
-    gtk_widget_show(widget);
-    gtk_widget_queue_resize(widget);
+    // À l'affichage, allocation exacte d'emblée (pas de relayout inutile).
+    bridge->alloc = bridge->rect;
+    gtk_widget_show(widget);  // implique un queue_resize : alloue `alloc`
     if (bridge->overlay != nullptr) gtk_widget_queue_draw(bridge->overlay);
   } else {
     // Page recouverte : le clavier retourne à Flutter. (Pas pour une simple
@@ -433,22 +570,21 @@ gboolean on_resume_timeout(gpointer user_data) {
   return G_SOURCE_REMOVE;
 }
 
-// Après un redimensionnement de la FlView (fenêtre agrandie, plein écran...),
-// force GTK à recalculer la taille de la Webview (anti « ancienne taille »).
-gboolean on_resync_timeout(gpointer user_data) {
+// La FlView change de taille = la fenêtre est en train d'être redimensionnée :
+// on passe en live resize AVANT même le premier `setRect` de Dart, pour que
+// celui-ci profite déjà de la marge d'agrandissement (pas de bande noire).
+// (Remplace l'ancien `queue_resize` différé de 100 ms, qui provoquait un
+// relayout supplémentaire après chaque pas de redimensionnement.)
+void on_flview_size_allocate(GtkWidget *, GdkRectangle *allocation,
+                             gpointer user_data) {
   auto *bridge = static_cast<LinuxTextureBridge *>(user_data);
-  bridge->resync_timeout_id = 0;
-  if (bridge->stopped || bridge->web_view == nullptr) return G_SOURCE_REMOVE;
-  gtk_widget_queue_resize(GTK_WIDGET(bridge->web_view));
-  if (bridge->overlay != nullptr) gtk_widget_queue_allocate(bridge->overlay);
-  return G_SOURCE_REMOVE;
-}
-
-void on_flview_size_allocate(GtkWidget *, GdkRectangle *, gpointer user_data) {
-  auto *bridge = static_cast<LinuxTextureBridge *>(user_data);
-  if (bridge->stopped) return;
-  if (bridge->resync_timeout_id != 0) g_source_remove(bridge->resync_timeout_id);
-  bridge->resync_timeout_id = g_timeout_add(100, on_resync_timeout, bridge);
+  if (bridge->stopped || allocation == nullptr) return;
+  const bool changed = allocation->width != bridge->flview_width ||
+                       allocation->height != bridge->flview_height;
+  const bool first = bridge->flview_width == 0 && bridge->flview_height == 0;
+  bridge->flview_width = allocation->width;
+  bridge->flview_height = allocation->height;
+  if (changed && !first && bridge->has_rect) enter_live_resize(bridge);
 }
 
 // (Ré)arme le réaffichage : on attend `kResumeQuietMs` sans nouvelle activité
@@ -496,14 +632,21 @@ LinuxTextureBridge *linux_texture_bridge_new_embedded(WebKitWebView *web_view,
   bridge->web_view = web_view;
   bridge->embedded = TRUE;
   bridge->rect = {0, 0, 1, 1};
+  bridge->alloc = bridge->rect;
 
   // Enfant overlay SOUS la FlView (index 0 = tout en bas des overlays).
   // Contrairement à un GtkFixed + set_size_request, un enfant overlay dont la
   // position vient de `get-child-position` n'influence PAS la taille minimale
   // de la fenêtre.
+  //
+  // IMPORTANT : alignement FILL. Avec START, GTK réduit l'allocation à la
+  // taille naturelle du widget (1x1) — c'est pour ça que l'ancien code devait
+  // changer la `size_request` à chaque `setRect`, ce qui re-mesurait toute la
+  // fenêtre à chaque frame de redimensionnement. En FILL, l'allocation
+  // fournie par `get-child-position` est utilisée telle quelle.
   gtk_widget_set_size_request(GTK_WIDGET(web_view), 1, 1);
-  gtk_widget_set_halign(GTK_WIDGET(web_view), GTK_ALIGN_START);
-  gtk_widget_set_valign(GTK_WIDGET(web_view), GTK_ALIGN_START);
+  gtk_widget_set_halign(GTK_WIDGET(web_view), GTK_ALIGN_FILL);
+  gtk_widget_set_valign(GTK_WIDGET(web_view), GTK_ALIGN_FILL);
   gtk_overlay_add_overlay(GTK_OVERLAY(overlay), GTK_WIDGET(web_view));
   // Jamais de vrai focus GTK sur la Webview : WebKit le prend sinon au clic
   // (`gtk_widget_grab_focus`) et la FlView ne reçoit plus le clavier. Le focus
@@ -552,22 +695,49 @@ void linux_texture_bridge_set_rect(LinuxTextureBridge *bridge, int x, int y,
     return;
   }
   const GdkRectangle rect = {x, y, width, height};
-  const bool changed = rect.x != bridge->rect.x || rect.y != bridge->rect.y ||
-                       rect.width != bridge->rect.width ||
-                       rect.height != bridge->rect.height;
+  const bool size_changed = rect.width != bridge->rect.width ||
+                            rect.height != bridge->rect.height;
+  const bool first = !bridge->has_rect;
   bridge->rect = rect;
   bridge->has_rect = TRUE;
   // Pendant une transition de fenêtre, chaque nouveau rectangle prolonge le
   // masquage jusqu'à stabilisation.
   if (bridge->suspended) arm_resume(bridge);
-  if (changed) {
-    // La size_request est NÉCESSAIRE pour qu'un enfant overlay reçoive la
-    // taille voulue (sinon il est alloué en 1x1) ; elle ne contraint PAS la
-    // fenêtre : GtkOverlay ignore ses enfants overlay dans sa taille minimale
-    // (vérifié : la fenêtre peut devenir plus petite que la webview). C'est
-    // ce qui différencie ce mode de l'ancien GtkFixed.
-    gtk_widget_set_size_request(GTK_WIDGET(bridge->web_view), width, height);
-    if (bridge->overlay != nullptr) gtk_widget_queue_allocate(bridge->overlay);
+
+  // Masquée (route recouverte, transition...) : rien à relayouter maintenant,
+  // l'allocation exacte sera posée à l'affichage (`apply_visibility`).
+  const gboolean shown = gtk_widget_get_visible(GTK_WIDGET(bridge->web_view));
+
+  if (first || !shown) {
+    bridge->alloc = rect;
+  } else if (!size_changed) {
+    // Simple déplacement : immédiat, sans relayout WebKit.
+    GdkRectangle a = bridge->alloc;
+    a.x = rect.x;
+    a.y = rect.y;
+    apply_alloc(bridge, a);
+  } else {
+    const gint64 now = g_get_monotonic_time();
+    if (!bridge->live_resize &&
+        now - bridge->last_size_change_us < kLiveResizeGapUs) {
+      enter_live_resize(bridge);
+    }
+    bridge->last_size_change_us = now;
+
+    if (!bridge->live_resize) {
+      // Changement de taille isolé (layout Flutter) : appliqué tel quel.
+      apply_alloc(bridge, rect);
+    } else {
+      // Live resize : ne jamais rétrécir à chaque frame (la partie hors du
+      // trou est invisible) ; si le trou dépasse, agrandir avec une marge.
+      GdkRectangle a = {rect.x, rect.y,
+                        grow_target(rect.width, bridge->alloc.width,
+                                    kGrowSlackPx),
+                        grow_target(rect.height, bridge->alloc.height,
+                                    kGrowSlackPx)};
+      apply_alloc(bridge, a);
+      enter_live_resize(bridge);  // prolonge le live resize (settle)
+    }
   }
   apply_visibility(bridge);
 }
@@ -617,15 +787,47 @@ int64_t linux_texture_bridge_start(LinuxTextureBridge *bridge) {
   return fl_texture_get_id(FL_TEXTURE(bridge->texture));
 }
 
+namespace {
+
+void texture_apply_resize(LinuxTextureBridge *bridge) {
+  const int width = bridge->pending_width;
+  const int height = bridge->pending_height;
+  if (width == bridge->applied_width && height == bridge->applied_height) {
+    return;
+  }
+  bridge->applied_width = width;
+  bridge->applied_height = height;
+  gtk_widget_set_size_request(GTK_WIDGET(bridge->web_view), width, height);
+  gtk_window_resize(GTK_WINDOW(bridge->host_window), width, height);
+  gtk_window_move(GTK_WINDOW(bridge->host_window), kOffscreenX, kOffscreenY);
+  bridge->dirty_frames = 10;  // forcer une recapture à la nouvelle taille
+}
+
+gboolean on_texture_resize_timeout(gpointer user_data) {
+  auto *bridge = static_cast<LinuxTextureBridge *>(user_data);
+  bridge->texture_resize_id = 0;
+  if (bridge->stopped) return G_SOURCE_REMOVE;
+  texture_apply_resize(bridge);
+  return G_SOURCE_REMOVE;
+}
+
+}  // namespace
+
+// Throttle : le premier changement est appliqué tout de suite, les suivants
+// (redimensionnement continu de la fenêtre) au plus toutes les
+// `kTextureResizeThrottleMs`, et le dernier est toujours appliqué. Entre deux,
+// le widget `Texture` Flutter étire la dernière image : pas de saccade.
 void linux_texture_bridge_resize(LinuxTextureBridge *bridge, int width, int height) {
   if (bridge == nullptr || bridge->stopped || bridge->embedded || width <= 0 ||
       height <= 0) {
     return;
   }
-  gtk_widget_set_size_request(GTK_WIDGET(bridge->web_view), width, height);
-  gtk_window_resize(GTK_WINDOW(bridge->host_window), width, height);
-  gtk_window_move(GTK_WINDOW(bridge->host_window), kOffscreenX, kOffscreenY);
-  bridge->dirty_frames = 10;  // forcer une recapture à la nouvelle taille
+  bridge->pending_width = width;
+  bridge->pending_height = height;
+  if (bridge->texture_resize_id != 0) return;  // déjà planifié
+  texture_apply_resize(bridge);
+  bridge->texture_resize_id =
+      g_timeout_add(kTextureResizeThrottleMs, on_texture_resize_timeout, bridge);
 }
 
 namespace {
@@ -874,9 +1076,10 @@ void linux_texture_bridge_stop(LinuxTextureBridge *bridge) {
     bridge->toplevel = nullptr;
   }
   bridge->window_state_handler_id = 0;
-  if (bridge->resync_timeout_id != 0) {
-    g_source_remove(bridge->resync_timeout_id);
-    bridge->resync_timeout_id = 0;
+  stop_live_resize_timers(bridge);
+  if (bridge->texture_resize_id != 0) {
+    g_source_remove(bridge->texture_resize_id);
+    bridge->texture_resize_id = 0;
   }
   if (bridge->flview != nullptr) {
     if (bridge->flview_allocate_handler_id != 0) {

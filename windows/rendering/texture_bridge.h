@@ -53,7 +53,13 @@ class TextureBridge {
   FrameAvailableCallback frame_available_;
   SurfaceSizeChangedCallback surface_size_changed_;
   std::atomic<bool> needs_update_ = false;
+  ABI::Windows::Graphics::SizeInt32 pool_size_ = {0, 0};
   Microsoft::WRL::ComPtr<ID3D11Texture2D> last_frame_;
+  // Zone réellement occupée par la page dans `last_frame_` (le pool est
+  // volontairement plus grand que le contenu, voir `PoolSizeFor`).
+  ABI::Windows::Graphics::SizeInt32 last_content_ = {0, 0};
+  // Une nouvelle frame est arrivée depuis la dernière copie GPU.
+  bool frame_dirty_ = false;
   std::optional<std::chrono::high_resolution_clock::time_point>
       last_frame_timestamp_;
 
@@ -71,6 +77,14 @@ class TextureBridge {
   virtual void StopInternal();
   void OnFrameArrived();
   bool ShouldDropFrame();
+
+  // Pool de capture avec de la marge : recréer le pool (et donc la texture
+  // partagée côté Flutter) à chaque pixel de redimensionnement coûtait cher
+  // et jetait les frames en attente -> saccades.
+  static ABI::Windows::Graphics::SizeInt32 PoolSizeFor(
+      ABI::Windows::Graphics::SizeInt32 needed);
+  bool PoolNeedsRecreate(ABI::Windows::Graphics::SizeInt32 needed) const;
+  void RecreatePool(ABI::Windows::Graphics::SizeInt32 needed);
 
   static constexpr auto kPixelFormat = ABI::Windows::Graphics::DirectX::
       DirectXPixelFormat::DirectXPixelFormat_B8G8R8A8UIntNormalized;
