@@ -1,3 +1,6 @@
+## 1.0.1
+- Windows: the WebView now follows the window size when it jumps (title-bar double-click, maximize / restore). The capture frame pool is sized before WebView2 repaints at the new size; before, the first frame landed in the old pool and the page stayed at the old size.
+
 ## 1.0.0
 Smooth window resizing on Linux and Windows.
 - **Linux: no more stutter when resizing the window.** The WebView used to be re-laid out on every frame of the resize (a `set_size_request` per `setRect`, which also re-measured the whole GTK window). It is now positioned with a plain `queue_allocate` (overlay child in `GTK_ALIGN_FILL`, so the `get-child-position` rectangle is used as is), and during a live resize it is only re-laid out when needed: it grows with a 160 px margin, at most ~10 relayouts per second, then one exact relayout 140 ms after the last movement. In a test with a real WebKitWebView: 181 → 33 relayouts for 3 s of resizing.
