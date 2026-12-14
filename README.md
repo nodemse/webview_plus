@@ -266,6 +266,22 @@ Unlike `injectCssData` on the controller (a one-off injection into whatever page
 
 ---
 
+### Windows web notifications
+
+Set `onWindowsNotificationReceived` on `WebviewWidget` to present notifications
+from sites in your app's own notification UI on Windows. The callback receives
+the originating URL, text, and display options. Return `true` once the toast is
+shown, or `false` to use WebView2's default notification. The default UI also
+applies when no callback was supplied or the WebView2 runtime lacks this API.
+
+Connect your Windows toast's click and dismissal handlers to
+`notification.reportClicked()` and `notification.reportClosed()`. A click is
+forwarded to the website, including service-worker notifications. Use
+`notification.closed` to remove the toast if the website closes it or the web
+view is disposed. The host app determines how to present the toast and whether
+to activate its window. This API uses the site's existing WebView2 notification
+permission.
+
 ## ⚙️ Configuration Options (`WebviewSettings`)
 
 Pass a custom `WebviewSettings` configuration object to fully customize behavior per-platform:

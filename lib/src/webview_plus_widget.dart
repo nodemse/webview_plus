@@ -12,6 +12,7 @@ import 'webview_plus_initial_data.dart';
 import 'webview_plus_linux_embedded.dart';
 import 'webview_plus_preloader.dart';
 import 'webview_plus_settings.dart';
+import 'webview_plus_windows_notification.dart';
 import 'webview_plus_web.dart' if (dart.library.io) 'webview_plus_web_stub.dart' as web_impl;
 
 const String _kViewType = 'plugins.noam.me/webview_plus';
@@ -48,6 +49,7 @@ class WebviewWidget extends StatefulWidget {
     this.onContentLoading,
     this.onPageCommitVisible,
     this.onProgressChanged,
+    this.onWindowsNotificationReceived,
     this.filterQuality = FilterQuality.none,
     this.contextMenuItems = const <ContextMenuItem>[],
   }) : assert(
@@ -123,6 +125,11 @@ class WebviewWidget extends StatefulWidget {
 
   /// Progression du chargement, de 0 à 100.
   final WebviewProgressCallback? onProgressChanged;
+
+  /// Opts in to handling web notifications in the host app on Windows.
+  /// WebView2 handles notifications by default. Set the callback when creating
+  /// the widget to intercept notifications if the runtime supports the API.
+  final WebviewWindowsNotificationCallback? onWindowsNotificationReceived;
 
   final WebviewControllerCallback? onWindowFocus;
   final WebviewControllerCallback? onWindowBlur;
@@ -596,6 +603,8 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
     }
   }
 
+  WindowsNotificationHandler? _windowsNotifications;
+
   Future<void> _initWindowsWebview() async {
     final id = DateTime.now().microsecondsSinceEpoch;
     setState(() {
@@ -603,6 +612,13 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
       _windowsReady = false;
       _windowsTextureId = null;
     });
+
+    if (widget.onWindowsNotificationReceived != null) {
+      _windowsNotifications = WindowsNotificationHandler(
+        id,
+        (notification) => widget.onWindowsNotificationReceived?.call(notification) ?? false,
+      );
+    }
 
     try {
       final dynamic result = await _globalWindowsChannel.invokeMethod('create', {
@@ -614,6 +630,7 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
         'initialCss': widget.initialCss,
         'initialSettings': widget.initialSettings.toMap(),
         'hasLoadResourceCallback': widget.onLoadResource != null,
+        'hasWindowsNotificationCallback': _windowsNotifications != null,
         'userDataFolder': widget.webViewEnvironment?.settings?.userDataFolder,
         'scrollbarTheme': _resolveDesktopScrollbarTheme(),
         'contextMenuItems':
@@ -1437,6 +1454,7 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
           .removeGlobalRoute(_onLinuxGlobalPointer);
     }
     if (_windowsViewId != null) {
+      _windowsNotifications?.dispose();
       _globalWindowsChannel.invokeMethod('dispose', {'viewId': _windowsViewId});
     }
     if (_linuxViewId != null) {
