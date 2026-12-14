@@ -15,6 +15,8 @@ import 'webview_plus_settings.dart';
 import 'webview_plus_windows_notification.dart';
 import 'webview_plus_web.dart' if (dart.library.io) 'webview_plus_web_stub.dart' as web_impl;
 
+part 'webview_plus_windows_view.dart';
+
 const String _kViewType = 'plugins.noam.me/webview_plus';
 
 const int _kPrimaryMouseButton = 1;
@@ -33,6 +35,7 @@ class WebviewWidget extends StatefulWidget {
     this.gestureRecognizers,
     this.layoutDirection,
     this.webViewEnvironment,
+    this.windowsView,
     this.initialUrl,
     this.initialAsset,
     this.initialFile,
@@ -83,6 +86,11 @@ class WebviewWidget extends StatefulWidget {
   final Set<Factory<OneSequenceGestureRecognizer>>? gestureRecognizers;
   final TextDirection? layoutDirection;
   final WebViewEnvironment? webViewEnvironment;
+
+  /// Optionally reuses a host-owned native browser on Windows. The source and
+  /// creation settings are used on the first attachment. Use a new widget key
+  /// when switching the handle. With no handle, the widget owns its browser.
+  final WebviewPlusWindowsView? windowsView;
   final String? initialUrl;
   final String? initialAsset;
   final String? initialFile;
@@ -212,6 +220,8 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
       widget.gestureRecognizers ?? _kEagerGestureRecognizers;
 
   int? _windowsViewId;
+  WebviewBaseController? _windowsController;
+  WebviewPlusWindowsView? _attachedWindowsView;
   int? _windowsTextureId;
   bool _windowsReady = false;
   MouseCursor _windowsCursor = SystemMouseCursors.basic;
@@ -643,7 +653,8 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
   }
 
   Future<void> _initWindowsWebview() async {
-    final id = DateTime.now().microsecondsSinceEpoch;
+    final view = widget.windowsView;
+    final id = view?._id ?? WebviewPlusWindowsView._nextId++;
     setState(() {
       _windowsViewId = id;
       _windowsReady = false;
@@ -661,7 +672,7 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
     }
 
     try {
-      final dynamic result = await _globalWindowsChannel.invokeMethod('create', {
+      final options = <String, Object?>{
         'viewId': id,
         'initialUrl': widget.initialUrl,
         'initialAsset': widget.initialAsset,
@@ -676,11 +687,19 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
         'scrollbarTheme': _resolveDesktopScrollbarTheme(),
         'contextMenuItems':
             widget.contextMenuItems.map((e) => e.toMap()).toList(),
-      });
-
-      final Map<dynamic, dynamic> response =
-          Map<dynamic, dynamic>.from(result as Map);
-      final textureId = response['textureId'] as int?;
+      };
+      final int? textureId;
+      if (view == null) {
+        final response = await _globalWindowsChannel.invokeMapMethod<String, Object?>(
+          'create', options,
+        );
+        textureId = response?['textureId'] as int?;
+      } else {
+        final texture = view._attach(this, options);
+        _attachedWindowsView = view;
+        textureId = await texture;
+      }
+      if (!mounted || view?._closing != null) return;
 
       final controller = _makeController(
         id,
@@ -697,7 +716,7 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
         contextMenuItems: widget.contextMenuItems,
       );
 
-      if (!mounted) return;
+      _windowsController = controller;
       setState(() {
         _windowsTextureId = textureId;
         _windowsReady = textureId != null;
@@ -1496,8 +1515,13 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
       GestureBinding.instance.pointerRouter
           .removeGlobalRoute(_onLinuxGlobalPointer);
     }
-    if (_windowsViewId != null) {
-      _windowsNotifications?.dispose();
+    _windowsNotifications?.dispose();
+    if (_attachedWindowsView case final view?) {
+      _windowsController?.detachWindowsViewport();
+      unawaited(view._detach(this).catchError((Object error) {
+        debugPrint('[webview_plus] Could not hide the Windows browser: $error');
+      }));
+    } else if (_windowsViewId != null && widget.windowsView == null) {
       _globalWindowsChannel.invokeMethod('dispose', {'viewId': _windowsViewId});
     }
     if (_linuxViewId != null) {

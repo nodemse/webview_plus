@@ -2575,6 +2575,15 @@ void WebViewPlusInstance::NotifyTextureSize(size_t width, size_t height) {
                          std::make_unique<EncodableValue>(std::move(payload)));
 }
 
+void WebViewPlusInstance::SetVisible(bool visible) {
+  if (controller_) controller_->put_IsVisible(visible ? TRUE : FALSE);
+  if (visible || !message_hwnd_) return;
+  const HWND focused = GetFocus();
+  if (focused && (focused == message_hwnd_ || IsChild(message_hwnd_, focused))) {
+    SetFocus(GetParent(message_hwnd_));
+  }
+}
+
 void WebViewPlusInstance::SetCursorPos(double x, double y) {
   if (!composition_controller_) return;
 
@@ -2912,6 +2921,12 @@ void WebViewPlusPluginCApi::RegisterWithRegistrar(
                 it->second->ApplyScrollbarThemeLive();
               }
             }
+          }
+          result->Success();
+        } else if (method == "park" || method == "resume") {
+          auto it = g_instances.find(view_id);
+          if (it != g_instances.end()) {
+            it->second->SetVisible(method == "resume");
           }
           result->Success();
         } else if (method == "dispose") {
