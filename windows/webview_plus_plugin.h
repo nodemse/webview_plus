@@ -136,6 +136,9 @@ class WebViewPlusInstance {
 
   // `onLoadResource` : actif seulement si Dart a fourni le callback.
   void SetInterceptResources(bool enabled) { intercept_resources_ = enabled; }
+  void SetHandleNotificationPermission(bool enabled) {
+    handle_notification_permission_ = enabled;
+  }
 
  private:
   struct CustomMenuItem {
@@ -150,6 +153,7 @@ class WebViewPlusInstance {
 
   void InitializeWebView2();
   void SetupResourceInterception();
+  void SetupNotificationPermission();
   bool CreateCompositionSurface();
   void RegisterTexture();
   void ApplySettings(const flutter::EncodableMap& settings);
@@ -204,6 +208,9 @@ class WebViewPlusInstance {
   bool disable_link_hover_preview_ = true;
   bool disable_printing_ = false;
   bool intercept_resources_ = false;
+  bool handle_notification_permission_ = false;
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
+      permission_channel_;
   std::vector<std::wstring> intercepted_exts_;  // minuscules, sans point
   std::vector<CustomMenuItem> custom_menu_items_;
   std::vector<std::wstring> disabled_default_menu_items_;  // en minuscules

@@ -1102,6 +1102,7 @@ void WebViewPlusInstance::InitializeWebView2() {
               ApplySettings(initial_settings_);
               SetScrollbarTheme(scrollbar_theme_);
               SetupResourceInterception();
+              SetupNotificationPermission();
 
               EventRegistrationToken token;
               webview_->add_WebMessageReceived(
@@ -1319,6 +1320,54 @@ void WebViewPlusInstance::InitializeWebView2() {
         environment_ = env;
         init_controller(env);
       });
+}
+
+void WebViewPlusInstance::SetupNotificationPermission() {
+  if (!handle_notification_permission_) return;
+  permission_channel_ =
+      std::make_unique<flutter::MethodChannel<EncodableValue>>(
+          registrar_->messenger(),
+          "webview_plus_" + std::to_string(view_id_) + "/permissions",
+          &flutter::StandardMethodCodec::GetInstance());
+
+  EventRegistrationToken token;
+  webview_->add_PermissionRequested(
+      Microsoft::WRL::Callback<ICoreWebView2PermissionRequestedEventHandler>(
+          [this, alive = alive_](ICoreWebView2*,
+              ICoreWebView2PermissionRequestedEventArgs* args) -> HRESULT {
+            if (!*alive) return S_OK;
+            COREWEBVIEW2_PERMISSION_KIND kind;
+            if (FAILED(args->get_PermissionKind(&kind)) ||
+                kind != COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS) {
+              return S_OK;
+            }
+            LPWSTR uri = nullptr;
+            if (FAILED(args->get_Uri(&uri)) || !uri) return S_OK;
+            const auto origin = WideToUtf8(uri);
+            CoTaskMemFree(uri);
+
+            Microsoft::WRL::ComPtr<ICoreWebView2Deferral> deferral;
+            if (FAILED(args->GetDeferral(&deferral)) || !deferral) return S_OK;
+            Microsoft::WRL::ComPtr<ICoreWebView2PermissionRequestedEventArgs>
+                request(args);
+            permission_channel_->InvokeMethod(
+                "notificationPermissionRequested",
+                std::make_unique<EncodableValue>(origin),
+                std::make_unique<flutter::MethodResultFunctions<EncodableValue>>(
+                    [alive, request, deferral](const EncodableValue* result) {
+                      const auto* allow = result ? std::get_if<bool>(result) : nullptr;
+                      if (*alive && allow) {
+                        request->put_State(*allow
+                            ? COREWEBVIEW2_PERMISSION_STATE_ALLOW
+                            : COREWEBVIEW2_PERMISSION_STATE_DENY);
+                      }
+                      deferral->Complete();
+                    },
+                    [deferral](const std::string&, const std::string&,
+                               const EncodableValue*) { deferral->Complete(); },
+                    [deferral]() { deferral->Complete(); }));
+            return S_OK;
+          }).Get(), &token);
 }
 
 void WebViewPlusInstance::SetupResourceInterception() {
@@ -2633,6 +2682,8 @@ void WebViewPlusPluginCApi::RegisterWithRegistrar(
 
           instance->SetInterceptResources(
               GetBoolOr(*args, "hasLoadResourceCallback", false));
+          instance->SetHandleNotificationPermission(
+              GetBoolOr(*args, "hasNotificationPermissionCallback", false));
 
           auto menu_it = args->find(EncodableValue(std::string("contextMenuItems")));
           if (menu_it != args->end()) {
