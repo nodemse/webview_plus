@@ -542,6 +542,25 @@ struct SpareController {
 };
 SpareController g_spare;
 std::wstring g_last_prewarm_folder;
+HWND g_last_prewarm_top = nullptr;
+
+void CreateSpareController(HWND top_level, const std::wstring& folder);
+
+// Reconstitue le contrôleur de réserve peu après son adoption, pour que la
+// WebView SUIVANTE (et pas seulement la première) soit elle aussi instantanée.
+// Léger délai : on laisse d'abord la WebView qui vient d'adopter finir son
+// initialisation (injection des scripts, première navigation).
+VOID CALLBACK RefillSpareTimerProc(HWND, UINT, UINT_PTR timer_id, DWORD) {
+  KillTimer(nullptr, timer_id);
+  if (g_last_prewarm_top && IsWindow(g_last_prewarm_top)) {
+    CreateSpareController(g_last_prewarm_top, g_last_prewarm_folder);
+  }
+}
+
+void ScheduleSpareRefill() {
+  if (!g_last_prewarm_top) return;
+  SetTimer(nullptr, 0, 350, RefillSpareTimerProc);
+}
 
 void CreateSpareController(HWND top_level, const std::wstring& folder) {
   if (!top_level || g_spare.creating || g_spare.ready) return;
@@ -1301,6 +1320,7 @@ void WebViewPlusInstance::InitializeWebView2() {
       message_hwnd_ = g_spare.hwnd;
       auto adopted = g_spare.composition;
       g_spare = SpareController();
+      ScheduleSpareRefill();
       on_controller(S_OK, adopted.Get());
       return;
     }
@@ -2999,6 +3019,7 @@ void WebViewPlusPluginCApi::RegisterWithRegistrar(
             HWND top = registrar->GetView()
                            ? registrar->GetView()->GetNativeWindow()
                            : nullptr;
+            g_last_prewarm_top = top;
             CreateSpareController(top, folder);
           }
           shared_result->Success();

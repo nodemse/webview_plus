@@ -29,7 +29,10 @@ class WebviewPlusPlugin : FlutterPlugin, ActivityAware {
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         appContext = binding.applicationContext
-        factory = WebviewPlusFactory(
+        // Démarre Chromium en arrière-plan dès maintenant (hors thread UI) :
+        // la première WebView affichée ne paie plus 1-2 s de démarrage à froid.
+        WebviewPlusPreloader.startUp(binding.applicationContext)
+        factory =WebviewPlusFactory(
             binding.binaryMessenger,
             binding.applicationContext
         )

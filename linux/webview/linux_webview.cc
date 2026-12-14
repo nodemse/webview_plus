@@ -1493,20 +1493,23 @@ LinuxWebview *create_linux_webview(WebviewPlusPlugin *self, gint64 view_id,
 
 // Préchauffage : une WebKitWebView jetable qui charge `about:blank` fait
 // démarrer le processus WebKitWebProcess (partagé entre les vues) AVANT la
-// première vraie Webview. Libérée après quelques secondes.
-static gboolean release_warm_webview_cb(gpointer user_data) {
-  g_object_unref(G_OBJECT(user_data));
-  return G_SOURCE_REMOVE;
-}
-
+// première vraie Webview.
+//
+// La vue de préchauffage est volontairement GARDÉE pour toute la durée de la
+// session (une page `about:blank` ne coûte presque rien) : WebKit arrête le
+// processus web partagé dès que plus aucune vue ne l'utilise. Avant, la vue
+// était libérée après 20 s : le processus mourait avec elle, et chaque
+// Webview ouverte ensuite (ou rouverte après avoir fermé la dernière)
+// repayait 1-2 s de démarrage à froid.
 static void warm_up_webkit() {
-  static gboolean done = FALSE;
-  if (done) return;
-  done = TRUE;
-  WebKitWebView *view = WEBKIT_WEB_VIEW(webkit_web_view_new());
-  g_object_ref_sink(view);
-  webkit_web_view_load_uri(view, "about:blank");
-  g_timeout_add_seconds(20, release_warm_webview_cb, view);
+  static WebKitWebView *keep_alive = nullptr;
+  if (keep_alive != nullptr) return;
+  // Enregistre aussi le schéma `app-assets` tout de suite : sinon c'est fait
+  // à la première vraie Webview, sur le chemin critique.
+  register_app_assets_scheme_once();
+  keep_alive = WEBKIT_WEB_VIEW(webkit_web_view_new());
+  g_object_ref_sink(keep_alive);
+  webkit_web_view_load_uri(keep_alive, "about:blank");
 }
 
 void root_method_call_cb(FlMethodChannel *channel, FlMethodCall *method_call,

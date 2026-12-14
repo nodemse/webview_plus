@@ -9,6 +9,8 @@ import android.os.Looper
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewStartUpConfig
 
 /// Gère deux mécanismes distincts d'optimisation du temps de chargement
 /// des Webview Android, tous deux volontairement séparés de la
@@ -103,12 +105,63 @@ object WebviewPlusPreloader {
         val appContext = context.applicationContext
         appContextRef = appContext
         targetPoolSize = maxOf(targetPoolSize, count)
+        fillPoolStaggered()
+    }
 
-        val missing = count - enginePool.size
-        if (missing <= 0) return
-        repeat(missing) {
-            enginePool.addLast(newDetachedWebView(appContext))
+    // Une seule WebView par tick `idle` du thread principal : construire N
+    // WebView d'affilée bloquait l'UI pendant plusieurs frames (saccades sur
+    // l'accueil). En cédant la main entre deux constructions, Flutter garde
+    // des frames libres, et la première instance est prête au plus tôt.
+    private var fillScheduled = false
+
+    private fun fillPoolStaggered() {
+        if (fillScheduled) return
+        if (enginePool.size >= targetPoolSize) return
+        fillScheduled = true
+        Looper.myQueue().addIdleHandler {
+            fillScheduled = false
+            val ctx = appContextRef
+            if (ctx != null && enginePool.size < targetPoolSize) {
+                enginePool.addLast(newDetachedWebView(ctx))
+                fillPoolStaggered()
+            }
+            false // one-shot : on se ré-enregistre nous-mêmes si besoin
         }
+    }
+
+    private var startedUp = false
+
+    /// Démarre le moteur Chromium (chargement de la bibliothèque native,
+    /// processus de rendu, profil par défaut) de façon **asynchrone, hors du
+    /// thread principal** via `WebViewCompat.startUpWebView`. C'est
+    /// l'essentiel des 1 à 2 s de la toute première WebView. Appelé dès
+    /// l'attache du plugin au moteur Flutter (donc avant la première frame) :
+    /// quand la première WebView est construite, le moteur est déjà chaud.
+    /// Best-effort : sans WebView assez récente ou en cas d'erreur, on
+    /// retombe simplement sur le comportement habituel.
+    @androidx.annotation.OptIn(WebViewCompat.ExperimentalAsyncStartUp::class)
+    fun startUp(context: Context) {
+        if (startedUp) return
+        startedUp = true
+        try {
+            val appContext = context.applicationContext
+            val config = WebViewStartUpConfig.Builder(startUpExecutor)
+                // Le travail restant sur le thread UI est fait à la création
+                // de la première vue (étalée par le pool), pas ici.
+                .setShouldRunUiThreadStartUpTasks(false)
+                .build()
+            WebViewCompat.startUpWebView(
+                appContext,
+                config,
+                WebViewCompat.WebViewStartUpCallback { /* résultat ignoré */ }
+            )
+        } catch (_: Throwable) {
+            // API absente (WebView ancienne) : sans conséquence.
+        }
+    }
+
+    private val startUpExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "webview_plus-startup").apply { isDaemon = true }
     }
 
     /// Retire et renvoie une `WebView` pré-construite du pool si
@@ -128,13 +181,11 @@ object WebviewPlusPreloader {
     }
 
     private fun scheduleRefill() {
-        val context = appContextRef ?: return
-        if (enginePool.size >= targetPoolSize) return
-        // `post` (et non `postDelayed`) : on laisse simplement passer la
-        // frame en cours (celle qui affiche le document qui vient de
-        // consommer une WebView du pool) avant de reconstruire, pour ne
-        // jamais entrer en concurrence avec elle sur le thread principal.
-        mainHandler.post { warmUp(context, targetPoolSize) }
+        if (appContextRef == null) return
+        // Reconstruction au prochain temps mort du thread principal (voir
+        // `fillPoolStaggered`) : jamais en concurrence avec la frame qui
+        // affiche le document venant de consommer une WebView du pool.
+        fillPoolStaggered()
     }
 
     /// Crée une page préchargée (voir 3. dans la doc de l'objet). [params]

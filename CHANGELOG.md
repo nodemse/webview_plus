@@ -1,3 +1,13 @@
+## 1.0.4
+
+Faster WebViews everywhere: Android start-up, and every WebView (not just the first) on Windows and Linux.
+- **Windows: the spare WebView2 controller is rebuilt after each adoption.** Before, only the first `WebviewWidget` got an instant (pre-started) controller; every later one paid the full 1-2 s creation. A new spare is now created ~350 ms after each adoption, so the next WebView is instant too (needs `WebviewPlusPreloader.warmUp()` or `WebViewEnvironment.create` once at start-up).
+- **Linux: the `WebKitWebProcess` stays alive for the whole session.** The warm-up view used to be released after 20 s, which stopped the shared web process; every WebView opened afterwards (or after the last one was closed) paid the cold start. It is now kept (an `about:blank` page), and the `app-assets` scheme is registered at warm-up instead of on the first real WebView.
+
+Android:
+- **Android: Chromium starts in the background as soon as the plugin attaches** (`WebViewCompat.startUpWebView`, off the UI thread, best-effort). Most of the 1-2 s a cold first WebView used to cost is now paid before the first screen needs it.
+- **Android: the pre-warmed pool is built one WebView per idle tick of the main thread** (`warmUp(count: N)` used to build N WebViews back-to-back, freezing several frames and making the home screen stutter). Refilling after a WebView is consumed uses the same mechanism.
+
 ## 1.0.3
 
 Windows features contributed by [@realdev-fr](https://github.com/realdev-fr) — thank you for these three pull requests (#2, #3, #4)! All of them are opt-in: nothing changes for apps that do not use them.
