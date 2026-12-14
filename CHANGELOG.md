@@ -1,3 +1,10 @@
+## 1.0.3
+
+Windows features contributed by [@realdev-fr](https://github.com/realdev-fr) — thank you for these three pull requests (#2, #3, #4)! All of them are opt-in: nothing changes for apps that do not use them.
+- **Windows: web notifications in your own UI** (#2). New `WebviewWidget.onWindowsNotificationReceived` receives the origin, title, body, icon and options of a site's notification. Return `true` once your toast is shown (or `false` to keep the WebView2 default). Forward the user's click / dismissal with `notification.reportClicked()` / `notification.reportClosed()` (clicks also reach service-worker notifications), and use `notification.closed` to remove the toast when the page closes it.
+- **Windows: notification permission requests** (#3). New `WebviewWidget.onNotificationPermissionRequested(Uri origin)`: return `true` to allow, `false` to deny or `null` to keep the WebView2 default.
+- **Windows: reuse a native web view between screens** (#4). New `WebviewPlusWindowsView` handle, passed to `WebviewWidget.windowsView`: the browser (page, history, state) is kept alive and hidden when the widget is disposed, and shown again by the next widget. Call `await view.close()` when it is no longer needed.
+
 ## 1.0.2
 
 - macOS: fix the Swift compile error introduced in 1.0.1 (`cannot find 'creationParams' in scope`); custom context-menu items are now read in the initializer.
