@@ -266,6 +266,21 @@ Unlike `injectCssData` on the controller (a one-off injection into whatever page
 
 ---
 
+### Reusing a Windows web view between screens
+
+Keep a `WebviewPlusWindowsView` in your app and pass it to the
+`windowsView` parameter of successive `WebviewWidget`s. Use one widget at a time
+in the same Flutter window. The first widget supplies the URL and creation
+settings. Later widgets reuse the browser, including its current navigation
+and page state. `onWebViewCreated` runs for each attachment so you can bind
+that widget's callbacks.
+
+A widget with a supplied handle hides the native view and releases keyboard
+focus on disposal. The page can continue running while hidden. Remove the
+widget and call `await view.close()` when you no longer need the browser.
+Without a supplied handle, the widget owns the browser and releases it on
+disposal as usual.
+
 ## ⚙️ Configuration Options (`WebviewSettings`)
 
 Pass a custom `WebviewSettings` configuration object to fully customize behavior per-platform:

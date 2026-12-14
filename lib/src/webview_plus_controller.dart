@@ -569,6 +569,18 @@ class WebviewBaseController implements WebviewPlusController {
   /// via un `Focus` Flutter puis est retransmis à la vue native).
   VoidCallback? focusRequestHandler;
 
+  /// Releases callbacks that belong to a detached Windows viewport. The
+  /// page and its navigation policy stay active while the browser is hidden.
+  void detachWindowsViewport() {
+    focusRequestHandler = null;
+    _onLoadStop = null;
+    _onPageCommitVisible = null;
+    _onWindowFocus = null;
+    _onWindowBlur = null;
+    _onCursorChanged = null;
+    _onTextureSize = null;
+  }
+
   @override
   Future<void> requestFocus() async {
     try {

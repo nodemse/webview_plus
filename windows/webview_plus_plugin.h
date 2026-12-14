@@ -106,6 +106,7 @@ class WebViewPlusInstance {
   void SetSize(double width, double height, double scale_factor);
   void SetCursorPos(double x, double y);
   void SetPointerButtonState(int button, bool is_down);
+  void SetVisible(bool visible);
   void SetScrollDelta(double dx, double dy);
   
   // Gestion du thème des barres de défilement (scrollbar)
