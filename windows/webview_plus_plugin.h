@@ -139,6 +139,9 @@ class WebViewPlusInstance {
   // `onLoadResource` : actif seulement si Dart a fourni le callback.
   void SetInterceptResources(bool enabled) { intercept_resources_ = enabled; }
   void SetHandleNotifications(bool enabled) { handle_notifications_ = enabled; }
+  void SetHandleNotificationPermission(bool enabled) {
+    handle_notification_permission_ = enabled;
+  }
 
  private:
   struct CustomMenuItem {
@@ -157,6 +160,7 @@ class WebViewPlusInstance {
   HRESULT ReceiveNotification(ICoreWebView2NotificationReceivedEventArgs* args);
   void FinishNotification(int64_t id, bool clicked);
   void RemoveNotification(int64_t id);
+  void SetupNotificationPermission();
   bool CreateCompositionSurface();
   void RegisterTexture();
   void ApplySettings(const flutter::EncodableMap& settings);
@@ -222,6 +226,9 @@ class WebViewPlusInstance {
   std::map<int64_t, ActiveNotification> notifications_;
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
       notifications_channel_;
+  bool handle_notification_permission_ = false;
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
+      permission_channel_;
   std::vector<std::wstring> intercepted_exts_;  // minuscules, sans point
   std::vector<CustomMenuItem> custom_menu_items_;
   std::vector<std::wstring> disabled_default_menu_items_;  // en minuscules

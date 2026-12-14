@@ -281,6 +281,14 @@ forwarded to the website, including service-worker notifications. Use
 view is disposed. The host app determines how to present the toast and whether
 to activate its window. This API uses the site's existing WebView2 notification
 permission.
+### Notification permission on Windows
+
+Supply `WebviewWidget.onNotificationPermissionRequested` to handle WebView2's
+notification permission prompt in your own UI. The callback receives the
+requesting origin and can return a decision asynchronously. Return `true` to
+allow, `false` to deny, or `null` to use WebView2's default behavior. With no
+callback, WebView2 handles the request normally. Existing WebView2 permission
+decisions and other permission kinds continue to follow the runtime's policy.
 
 ## ⚙️ Configuration Options (`WebviewSettings`)
 

@@ -21,6 +21,11 @@ const int _kPrimaryMouseButton = 1;
 const int _kSecondaryMouseButton = 2;
 const int _kTertiaryMouseButton = 4;
 
+/// Decides a site's Windows notification permission. Return `null` to leave
+/// the decision to WebView2.
+typedef WebviewNotificationPermissionCallback =
+    FutureOr<bool?> Function(Uri origin);
+
 /// Widget affichant une Webview 100% native dans l'arbre Flutter.
 class WebviewWidget extends StatefulWidget {
   const WebviewWidget({
@@ -50,6 +55,7 @@ class WebviewWidget extends StatefulWidget {
     this.onPageCommitVisible,
     this.onProgressChanged,
     this.onWindowsNotificationReceived,
+    this.onNotificationPermissionRequested,
     this.filterQuality = FilterQuality.none,
     this.contextMenuItems = const <ContextMenuItem>[],
   }) : assert(
@@ -130,6 +136,10 @@ class WebviewWidget extends StatefulWidget {
   /// WebView2 handles notifications by default. Set the callback when creating
   /// the widget to intercept notifications if the runtime supports the API.
   final WebviewWindowsNotificationCallback? onWindowsNotificationReceived;
+  /// Optional handler for Windows WebView2 notification permission requests.
+  /// Supply it when creating the widget. Returning `true` grants permission,
+  /// `false` denies it, and `null` preserves WebView2's default behavior.
+  final WebviewNotificationPermissionCallback? onNotificationPermissionRequested;
 
   final WebviewControllerCallback? onWindowFocus;
   final WebviewControllerCallback? onWindowBlur;
@@ -604,6 +614,33 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
   }
 
   WindowsNotificationHandler? _windowsNotifications;
+  ({MethodChannel channel, Completer<bool?> cancelled})? _windowsPermissions;
+
+  void _listenForWindowsNotificationPermissions(int viewId) {
+    final channel = MethodChannel('webview_plus_$viewId/permissions');
+    final cancelled = Completer<bool?>();
+    _windowsPermissions = (channel: channel, cancelled: cancelled);
+    channel.setMethodCallHandler((call) async {
+      if (call.method != 'notificationPermissionRequested') {
+        throw MissingPluginException();
+      }
+      final callback = widget.onNotificationPermissionRequested;
+      final origin = Uri.tryParse(call.arguments as String);
+      if (callback == null || origin == null || !mounted) return null;
+      return Future.any<bool?>([
+        Future<bool?>.sync(() => callback(origin)),
+        cancelled.future,
+      ]);
+    });
+  }
+
+  void _stopListeningForWindowsNotificationPermissions() {
+    if (_windowsPermissions case final permission?) {
+      _windowsPermissions = null;
+      permission.cancelled.complete(null);
+      permission.channel.setMethodCallHandler(null);
+    }
+  }
 
   Future<void> _initWindowsWebview() async {
     final id = DateTime.now().microsecondsSinceEpoch;
@@ -619,6 +656,9 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
         (notification) => widget.onWindowsNotificationReceived?.call(notification) ?? false,
       );
     }
+    if (widget.onNotificationPermissionRequested != null) {
+      _listenForWindowsNotificationPermissions(id);
+    }
 
     try {
       final dynamic result = await _globalWindowsChannel.invokeMethod('create', {
@@ -631,6 +671,7 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
         'initialSettings': widget.initialSettings.toMap(),
         'hasLoadResourceCallback': widget.onLoadResource != null,
         'hasWindowsNotificationCallback': _windowsNotifications != null,
+        'hasNotificationPermissionCallback': _windowsPermissions != null,
         'userDataFolder': widget.webViewEnvironment?.settings?.userDataFolder,
         'scrollbarTheme': _resolveDesktopScrollbarTheme(),
         'contextMenuItems':
@@ -663,6 +704,7 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
       });
       _handleControllerCreated(controller);
     } catch (e) {
+      _stopListeningForWindowsNotificationPermissions();
       debugPrint('Erreur lors de la création de la Webview Windows: $e');
     }
   }
@@ -1447,6 +1489,7 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
 
   @override
   void dispose() {
+    _stopListeningForWindowsNotificationPermissions();
     WidgetsBinding.instance.removeObserver(this);
     if (!kIsWeb && defaultTargetPlatform == TargetPlatform.linux) {
       HardwareKeyboard.instance.removeHandler(_onLinuxHardwareKey);
