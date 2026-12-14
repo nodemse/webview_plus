@@ -12,7 +12,9 @@
 #include "WebView2.h"
 
 #include <functional>
+#include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -136,6 +138,7 @@ class WebViewPlusInstance {
 
   // `onLoadResource` : actif seulement si Dart a fourni le callback.
   void SetInterceptResources(bool enabled) { intercept_resources_ = enabled; }
+  void SetHandleNotifications(bool enabled) { handle_notifications_ = enabled; }
 
  private:
   struct CustomMenuItem {
@@ -150,6 +153,10 @@ class WebViewPlusInstance {
 
   void InitializeWebView2();
   void SetupResourceInterception();
+  void SetupNotifications();
+  HRESULT ReceiveNotification(ICoreWebView2NotificationReceivedEventArgs* args);
+  void FinishNotification(int64_t id, bool clicked);
+  void RemoveNotification(int64_t id);
   bool CreateCompositionSurface();
   void RegisterTexture();
   void ApplySettings(const flutter::EncodableMap& settings);
@@ -204,6 +211,17 @@ class WebViewPlusInstance {
   bool disable_link_hover_preview_ = true;
   bool disable_printing_ = false;
   bool intercept_resources_ = false;
+  bool handle_notifications_ = false;
+  struct ActiveNotification {
+    Microsoft::WRL::ComPtr<ICoreWebView2Notification> notification;
+    EventRegistrationToken close_token{};
+    bool shown = false;
+    std::optional<bool> early_click;
+  };
+  int64_t next_notification_id_ = 0;
+  std::map<int64_t, ActiveNotification> notifications_;
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
+      notifications_channel_;
   std::vector<std::wstring> intercepted_exts_;  // minuscules, sans point
   std::vector<CustomMenuItem> custom_menu_items_;
   std::vector<std::wstring> disabled_default_menu_items_;  // en minuscules

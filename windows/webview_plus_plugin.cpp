@@ -846,6 +846,12 @@ WebViewPlusInstance::WebViewPlusInstance(
 
 WebViewPlusInstance::~WebViewPlusInstance() {
   *alive_ = false;
+  if (notifications_channel_) {
+    notifications_channel_->SetMethodCallHandler(nullptr);
+    for (const auto& entry : notifications_) {
+      entry.second.notification->remove_CloseRequested(entry.second.close_token);
+    }
+  }
   KillResizeTimers();
   if (texture_id_ >= 0) {
     registrar_->texture_registrar()->UnregisterTexture(texture_id_);
@@ -1102,6 +1108,7 @@ void WebViewPlusInstance::InitializeWebView2() {
               ApplySettings(initial_settings_);
               SetScrollbarTheme(scrollbar_theme_);
               SetupResourceInterception();
+              SetupNotifications();
 
               EventRegistrationToken token;
               webview_->add_WebMessageReceived(
@@ -1319,6 +1326,149 @@ void WebViewPlusInstance::InitializeWebView2() {
         environment_ = env;
         init_controller(env);
       });
+}
+
+void WebViewPlusInstance::SetupNotifications() {
+  if (!handle_notifications_) return;
+  Microsoft::WRL::ComPtr<ICoreWebView2_24> webview;
+  if (FAILED(webview_.As(&webview))) return;
+
+  notifications_channel_ =
+      std::make_unique<flutter::MethodChannel<EncodableValue>>(
+          registrar_->messenger(),
+          "webview_plus_" + std::to_string(view_id_) + "/notifications",
+          &flutter::StandardMethodCodec::GetInstance());
+  notifications_channel_->SetMethodCallHandler(
+      [this](const MethodCall<EncodableValue>& call,
+             std::unique_ptr<MethodResult<EncodableValue>> result) {
+        if (call.method_name() != "finishNotification") {
+          result->NotImplemented();
+          return;
+        }
+        const auto* args = std::get_if<EncodableMap>(call.arguments());
+        const auto* id = args ? FindKey(*args, "id") : nullptr;
+        if (!id) {
+          result->Error("invalid_notification", "Expected a notification ID.");
+          return;
+        }
+        FinishNotification(GetLongValue(*id), GetBoolOr(*args, "clicked", false));
+        result->Success();
+      });
+
+  EventRegistrationToken token;
+  webview->add_NotificationReceived(
+      Microsoft::WRL::Callback<ICoreWebView2NotificationReceivedEventHandler>(
+          [this](ICoreWebView2*, ICoreWebView2NotificationReceivedEventArgs* args) {
+            return ReceiveNotification(args);
+          }).Get(), &token);
+}
+
+HRESULT WebViewPlusInstance::ReceiveNotification(
+    ICoreWebView2NotificationReceivedEventArgs* args) {
+  Microsoft::WRL::ComPtr<ICoreWebView2Notification> notification;
+  if (FAILED(args->get_Notification(&notification)) || !notification) return S_OK;
+
+  Microsoft::WRL::ComPtr<ICoreWebView2Deferral> deferral;
+  if (FAILED(args->GetDeferral(&deferral)) || !deferral) return S_OK;
+
+  const int64_t id = ++next_notification_id_;
+  ActiveNotification active;
+  active.notification = notification;
+  const HRESULT subscribed = notification->add_CloseRequested(
+      Microsoft::WRL::Callback<ICoreWebView2NotificationCloseRequestedEventHandler>(
+          [this, id](ICoreWebView2Notification*, IUnknown*) -> HRESULT {
+            RemoveNotification(id);
+            return S_OK;
+          }).Get(), &active.close_token);
+  if (FAILED(subscribed)) {
+    deferral->Complete();
+    return S_OK;
+  }
+  notifications_.emplace(id, std::move(active));
+
+  const auto read_string = [](auto* object, auto getter) {
+    LPWSTR value = nullptr;
+    (object->*getter)(&value);
+    auto text = WideToUtf8(value ? value : L"");
+    CoTaskMemFree(value);
+    return EncodableValue(std::move(text));
+  };
+  const auto read_bool = [&notification](auto getter) {
+    BOOL value = FALSE;
+    (notification.Get()->*getter)(&value);
+    return EncodableValue(value != FALSE);
+  };
+  using Notification = ICoreWebView2Notification;
+  const EncodableMap data = {
+      {EncodableValue("id"), EncodableValue(id)},
+      {EncodableValue("origin"), read_string(args, &ICoreWebView2NotificationReceivedEventArgs::get_SenderOrigin)},
+      {EncodableValue("title"), read_string(notification.Get(), &Notification::get_Title)},
+      {EncodableValue("body"), read_string(notification.Get(), &Notification::get_Body)},
+      {EncodableValue("tag"), read_string(notification.Get(), &Notification::get_Tag)},
+      {EncodableValue("iconUri"), read_string(notification.Get(), &Notification::get_IconUri)},
+      {EncodableValue("bodyImageUri"), read_string(notification.Get(), &Notification::get_BodyImageUri)},
+      {EncodableValue("isSilent"), read_bool(&Notification::get_IsSilent)},
+      {EncodableValue("requiresInteraction"), read_bool(&Notification::get_RequiresInteraction)},
+      {EncodableValue("shouldRenotify"), read_bool(&Notification::get_ShouldRenotify)},
+  };
+
+  Microsoft::WRL::ComPtr<ICoreWebView2NotificationReceivedEventArgs> request(args);
+  const auto complete = [this, alive = alive_, id, request, deferral](bool handled) {
+    if (!*alive) {
+      deferral->Complete();
+      return;
+    }
+    if (handled) handled = SUCCEEDED(request->put_Handled(TRUE));
+    deferral->Complete();
+
+    auto entry = notifications_.find(id);
+    if (entry == notifications_.end()) return;
+    if (!handled || FAILED(entry->second.notification->ReportShown())) {
+      RemoveNotification(id);
+      return;
+    }
+    entry->second.shown = true;
+    if (entry->second.early_click.has_value()) {
+      FinishNotification(id, *entry->second.early_click);
+    }
+  };
+  notifications_channel_->InvokeMethod(
+      "notificationReceived", std::make_unique<EncodableValue>(data),
+      std::make_unique<flutter::MethodResultFunctions<EncodableValue>>(
+          [complete](const EncodableValue* result) {
+            complete(result && std::get_if<bool>(result) && std::get<bool>(*result));
+          },
+          [complete](const std::string&, const std::string&, const EncodableValue*) {
+            complete(false);
+          },
+          [complete]() { complete(false); }));
+  return S_OK;
+}
+
+void WebViewPlusInstance::FinishNotification(int64_t id, bool clicked) {
+  auto entry = notifications_.find(id);
+  if (entry == notifications_.end()) return;
+  auto& active = entry->second;
+  if (!active.shown) {
+    if (!active.early_click.has_value()) active.early_click = clicked;
+    return;
+  }
+  const auto notification = active.notification;
+  RemoveNotification(id);
+  if (clicked) {
+    notification->ReportClicked();
+  } else {
+    notification->ReportClosed();
+  }
+}
+
+void WebViewPlusInstance::RemoveNotification(int64_t id) {
+  auto entry = notifications_.extract(id);
+  if (entry.empty()) return;
+  auto& active = entry.mapped();
+  active.notification->remove_CloseRequested(active.close_token);
+  notifications_channel_->InvokeMethod(
+      "notificationClosed", std::make_unique<EncodableValue>(id));
 }
 
 void WebViewPlusInstance::SetupResourceInterception() {
@@ -2633,6 +2783,8 @@ void WebViewPlusPluginCApi::RegisterWithRegistrar(
 
           instance->SetInterceptResources(
               GetBoolOr(*args, "hasLoadResourceCallback", false));
+          instance->SetHandleNotifications(
+              GetBoolOr(*args, "hasWindowsNotificationCallback", false));
 
           auto menu_it = args->find(EncodableValue(std::string("contextMenuItems")));
           if (menu_it != args->end()) {

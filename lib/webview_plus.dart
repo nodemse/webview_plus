@@ -5,6 +5,8 @@ export 'src/webview_plus_initial_data.dart';
 export 'src/webview_plus_desktop_scrollbar_theme.dart';
 export 'src/webview_plus_preloader.dart';
 export 'src/webview_plus_cache_manager.dart';
+export 'src/webview_plus_windows_notification.dart'
+    show WebviewWindowsNotification, WebviewWindowsNotificationCallback;
 export 'src/webview_plus_controller.dart'
     show
         WebviewBaseController,
