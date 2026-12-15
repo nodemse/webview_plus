@@ -1151,24 +1151,19 @@ void WebViewPlusInstance::InitializeWebView2() {
                       [this](ICoreWebView2* sender,
                              ICoreWebView2NavigationStartingEventArgs* args)
                           -> HRESULT {
-                        if (is_navigating_internally_) {
+                        LPWSTR uri = nullptr;
+                        args->get_Uri(&uri);
+                        std::string url = WideToUtf8(uri);
+                        if (uri) CoTaskMemFree(uri);
+
+                        if (!intercept_navigation_ || is_navigating_internally_) {
                           is_navigating_internally_ = false;
-
-                          LPWSTR uri = nullptr;
-                          args->get_Uri(&uri);
-                          std::string url = WideToUtf8(uri);
-                          if (uri) CoTaskMemFree(uri);
-
+                          // Keep the original request, including its method and body.
                           channel_->InvokeMethod(
                               "onLoadStart",
                               std::make_unique<EncodableValue>(url));
                           return S_OK;
                         }
-
-                        LPWSTR uri = nullptr;
-                        args->get_Uri(&uri);
-                        std::string url = WideToUtf8(uri);
-                        if (uri) CoTaskMemFree(uri);
 
                         args->put_Cancel(TRUE);
                         channel_->InvokeMethod(
@@ -2861,6 +2856,8 @@ void WebViewPlusPluginCApi::RegisterWithRegistrar(
 
           instance->SetInterceptResources(
               GetBoolOr(*args, "hasLoadResourceCallback", false));
+          instance->SetInterceptNavigation(
+              GetBoolOr(*args, "hasNavigationRequestCallback", false));
           instance->SetHandleNotifications(
               GetBoolOr(*args, "hasWindowsNotificationCallback", false));
           instance->SetHandleNotificationPermission(
@@ -2946,7 +2943,10 @@ void WebViewPlusPluginCApi::RegisterWithRegistrar(
         } else if (method == "park" || method == "resume") {
           auto it = g_instances.find(view_id);
           if (it != g_instances.end()) {
-            it->second->SetVisible(method == "resume");
+            const bool attached = method == "resume";
+            it->second->SetInterceptNavigation(
+                attached && GetBoolOr(*args, "hasNavigationRequestCallback", false));
+            it->second->SetVisible(attached);
           }
           result->Success();
         } else if (method == "dispose") {
