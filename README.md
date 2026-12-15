@@ -507,3 +507,14 @@ GTK). Le widget `WebviewWidget` perce un trou transparent à son emplacement.
 - Variable `WEBVIEW_PLUS_LINUX_MODE=texture` : force l'ancien mode texture.
 - Si WebKit affiche un écran noir avec certains pilotes GPU :
   `WEBKIT_DISABLE_DMABUF_RENDERER=1` (ou `WEBKIT_DISABLE_COMPOSITING_MODE=1`).
+
+### Camera and microphone permission on macOS
+
+On macOS 12+, `WebviewWidget.onMacOSMediaPermissionRequested` lets the host decide whether a
+secure main-frame origin may request the camera, microphone, or both. Return `true` after
+the user approves, `false` on refusal, or `null` to use WebKit's prompt. The host still needs
+the applicable usage descriptions, sandbox entitlements and macOS device authorization.
+
+Set `WebviewSettings(macOSRememberMediaPermissions: true)` to retain explicit approvals per
+origin and persistent data store. Call `WebviewBaseController.clearMacOSMediaPermissions()`
+to discard the choices for that store so future requests go through permission handling again.

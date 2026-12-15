@@ -59,6 +59,7 @@ class WebviewWidget extends StatefulWidget {
     this.onProgressChanged,
     this.onWindowsNotificationReceived,
     this.onNotificationPermissionRequested,
+    this.onMacOSMediaPermissionRequested,
     this.filterQuality = FilterQuality.none,
     this.contextMenuItems = const <ContextMenuItem>[],
   }) : assert(
@@ -148,6 +149,9 @@ class WebviewWidget extends StatefulWidget {
   /// Supply it when creating the widget. Returning `true` grants permission,
   /// `false` denies it, and `null` preserves WebView2's default behavior.
   final WebviewNotificationPermissionCallback? onNotificationPermissionRequested;
+
+  /// Optionally handles camera and microphone requests from the main frame on macOS 12+.
+  final WebviewMacOSMediaPermissionCallback? onMacOSMediaPermissionRequested;
 
   final WebviewControllerCallback? onWindowFocus;
   final WebviewControllerCallback? onWindowBlur;
@@ -349,6 +353,9 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
     final controller = WebviewBaseController.init(
       id,
       onNavigationRequest: widget.onNavigationRequest,
+      onMacOSMediaPermissionRequested: !kIsWeb && defaultTargetPlatform == TargetPlatform.macOS
+          ? (origin, devices) => widget.onMacOSMediaPermissionRequested?.call(origin, devices)
+          : null,
       onMessageReceived: widget.onMessageReceived,
       onLoadStart: widget.onLoadStart,
       onLoadStop: (c, uri) {
@@ -1319,6 +1326,8 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
       'initialSettings': widget.initialSettings.toMap(),
       'scrollbarTheme': _resolveDesktopScrollbarTheme(),
       'hasLoadResourceCallback': widget.onLoadResource != null,
+      if (defaultTargetPlatform == TargetPlatform.macOS)
+        'handlesMacOSMediaPermission': widget.onMacOSMediaPermissionRequested != null,
       if (defaultTargetPlatform == TargetPlatform.android)
         'preloadKey': WebviewPlusPreloader.preloadKeyFor(
         initialUrl: widget.initialUrl,

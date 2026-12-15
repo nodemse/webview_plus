@@ -89,6 +89,7 @@ class WebviewSettings {
     this.initialBackgroundColor,
     this.userAgent,
     this.isInspectable = false,
+    this.macOSRememberMediaPermissions = false,
     this.disableContextMenu = false,
     this.disableLongPressContextMenuOnLinks = false,
     this.selectionTextColor,
@@ -183,6 +184,10 @@ class WebviewSettings {
   /// Active l'inspection à distance via Chrome DevTools / Safari Web
   /// Inspector. À réserver au mode debug.
   final bool isInspectable;
+
+  /// Remembers explicit camera and microphone approvals from the host callback
+  /// for this origin and persistent WKWebView data store on macOS.
+  final bool macOSRememberMediaPermissions;
 
   /// Désactive entièrement le menu contextuel natif (sélection de texte,
   /// copier/coller, "ouvrir l'image", etc.) déclenché par un appui long.
@@ -437,6 +442,7 @@ class WebviewSettings {
         'initialBackgroundColor': initialBackgroundColor?.toARGB32(),
         'userAgent': userAgent,
         'isInspectable': isInspectable,
+        if (macOSRememberMediaPermissions) 'macOSRememberMediaPermissions': true,
         'disableContextMenu': disableContextMenu,
         'disableLongPressContextMenuOnLinks': disableLongPressContextMenuOnLinks,
         'selectionTextColor': selectionTextColor?.toARGB32(),
