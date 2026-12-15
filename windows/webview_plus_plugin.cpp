@@ -1213,6 +1213,9 @@ void WebViewPlusInstance::InitializeWebView2() {
                           COREWEBVIEW2_WEB_ERROR_STATUS status =
                               COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
                           args->get_WebErrorStatus(&status);
+                          if (status == COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED) {
+                            return S_OK;
+                          }
 
                           EncodableMap error_map;
                           error_map[EncodableValue("url")] = EncodableValue(url);

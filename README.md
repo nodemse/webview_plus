@@ -310,7 +310,7 @@ Use `await WebViewEnvironment.isWindowsRuntimeAvailable()` to check for an
 installed runtime before opening a widget. Use `WebviewWidget.onCreationError`
 to display an initialization failure. Once the browser exists, `onContentLoading`
 reports when WebView2 begins loading the committed document. Navigation failures
-continue to use `onLoadError`.
+continue to use `onLoadError`, except for WebView2's `OperationCanceled` status.
 
 ## ⚙️ Configuration Options (`WebviewSettings`)
 
