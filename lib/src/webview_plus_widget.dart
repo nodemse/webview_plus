@@ -43,6 +43,7 @@ class WebviewWidget extends StatefulWidget {
     this.initialCss,
     this.initialSettings = const WebviewSettings(),
     this.onWebViewCreated,
+    this.onCreationError,
     this.onNavigationRequest,
     this.onMessageReceived,
     this.onLoadStart,
@@ -124,6 +125,10 @@ class WebviewWidget extends StatefulWidget {
   /// Le chargement du document principal a échoué (réseau, fichier
   /// introuvable, statut HTTP >= 400 sur Android/macOS...).
   final WebviewLoadErrorCallback? onLoadError;
+
+  /// Reports a failure to initialize the native browser on Windows.
+  /// Navigation failures are delivered through [onLoadError].
+  final ValueChanged<Object>? onCreationError;
 
   /// La navigation est validée : le nouveau document commence à recevoir
   /// son contenu, avant `onDOMContentLoaded` (WebView2 `ContentLoading`,
@@ -724,7 +729,11 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
       _handleControllerCreated(controller);
     } catch (e) {
       _stopListeningForWindowsNotificationPermissions();
-      debugPrint('Erreur lors de la création de la Webview Windows: $e');
+      if (mounted && widget.onCreationError != null) {
+        widget.onCreationError!(e);
+      } else {
+        debugPrint('Erreur lors de la création de la Webview Windows: $e');
+      }
     }
   }
 

@@ -11,9 +11,7 @@ class WebViewEnvironmentSettings {
   WebViewEnvironmentSettings({this.userDataFolder});
 
   Map<String, dynamic> toMap() {
-    return {
-      'userDataFolder': userDataFolder,
-    };
+    return {'userDataFolder': userDataFolder};
   }
 }
 
@@ -24,6 +22,19 @@ class WebViewEnvironment {
 
   /// Les paramètres de configuration appliqués à cet environnement.
   final WebViewEnvironmentSettings? settings;
+
+  /// Whether this Windows process can find a WebView2 Runtime. Returns false
+  /// on other platforms and does not create an environment or a browser.
+  static Future<bool> isWindowsRuntimeAvailable() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.windows) return false;
+    try {
+      return await const MethodChannel('plugins.noam.me/webview_plus_info')
+              .invokeMethod<bool>('isRuntimeAvailable') ??
+          false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
 
   WebViewEnvironment._({required this.id, this.settings});
 
@@ -42,14 +53,11 @@ class WebViewEnvironment {
       try {
         await const MethodChannel('plugins.noam.me/webview_plus_info')
             .invokeMethod<void>('prewarm', <String, dynamic>{
-          'userDataFolder': settings?.userDataFolder,
-        });
+              'userDataFolder': settings?.userDataFolder,
+            });
       } catch (_) {}
     }
 
-    return WebViewEnvironment._(
-      id: uniqueId,
-      settings: settings,
-    );
+    return WebViewEnvironment._(id: uniqueId, settings: settings);
   }
 }
