@@ -934,7 +934,7 @@ bool WebViewPlusInstance::CreateCompositionSurface() {
   }
 
   composition_controller_->put_RootVisualTarget(webview_visual_target.Get());
-  controller_->put_IsVisible(TRUE);
+  controller_->put_IsVisible(visible_ ? TRUE : FALSE);
   return true;
 }
 
@@ -1129,6 +1129,29 @@ void WebViewPlusInstance::InitializeWebView2() {
               SetupResourceInterception();
               SetupNotifications();
               SetupNotificationPermission();
+              Microsoft::WRL::ComPtr<ICoreWebView2Settings> settings;
+              if (SUCCEEDED(webview_->get_Settings(&settings))) {
+                settings->get_AreDefaultScriptDialogsEnabled(&script_dialogs_enabled_);
+              }
+              SetVisible(visible_);
+
+              EventRegistrationToken popup_token;
+              webview_->add_NewWindowRequested(
+                  Microsoft::WRL::Callback<ICoreWebView2NewWindowRequestedEventHandler>(
+                      [this](ICoreWebView2*, ICoreWebView2NewWindowRequestedEventArgs* args) {
+                        if (!visible_) args->put_Handled(TRUE);
+                        return S_OK;
+                      }).Get(), &popup_token);
+              Microsoft::WRL::ComPtr<ICoreWebView2_18> external_navigation;
+              if (SUCCEEDED(webview_.As(&external_navigation))) {
+                EventRegistrationToken external_token;
+                external_navigation->add_LaunchingExternalUriScheme(
+                    Microsoft::WRL::Callback<ICoreWebView2LaunchingExternalUriSchemeEventHandler>(
+                        [this](ICoreWebView2*, ICoreWebView2LaunchingExternalUriSchemeEventArgs* args) {
+                          if (!visible_) args->put_Cancel(TRUE);
+                          return S_OK;
+                        }).Get(), &external_token);
+              }
 
               EventRegistrationToken token;
               webview_->add_WebMessageReceived(
@@ -1349,8 +1372,13 @@ void WebViewPlusInstance::InitializeWebView2() {
       });
 }
 
+void WebViewPlusInstance::SetHandleNotifications(bool enabled) {
+  handle_notifications_ = enabled;
+  SetupNotifications();
+}
+
 void WebViewPlusInstance::SetupNotifications() {
-  if (!handle_notifications_) return;
+  if (!handle_notifications_ || !webview_ || notifications_channel_) return;
   Microsoft::WRL::ComPtr<ICoreWebView2_24> webview;
   if (FAILED(webview_.As(&webview))) return;
 
@@ -1386,6 +1414,7 @@ void WebViewPlusInstance::SetupNotifications() {
 
 HRESULT WebViewPlusInstance::ReceiveNotification(
     ICoreWebView2NotificationReceivedEventArgs* args) {
+  if (!handle_notifications_) return S_OK;
   Microsoft::WRL::ComPtr<ICoreWebView2Notification> notification;
   if (FAILED(args->get_Notification(&notification)) || !notification) return S_OK;
 
@@ -1493,7 +1522,6 @@ void WebViewPlusInstance::RemoveNotification(int64_t id) {
 }
 
 void WebViewPlusInstance::SetupNotificationPermission() {
-  if (!handle_notification_permission_) return;
   permission_channel_ =
       std::make_unique<flutter::MethodChannel<EncodableValue>>(
           registrar_->messenger(),
@@ -1506,8 +1534,20 @@ void WebViewPlusInstance::SetupNotificationPermission() {
           [this, alive = alive_](ICoreWebView2*,
               ICoreWebView2PermissionRequestedEventArgs* args) -> HRESULT {
             if (!*alive) return S_OK;
+            if (!visible_) {
+              COREWEBVIEW2_PERMISSION_STATE state;
+              Microsoft::WRL::ComPtr<ICoreWebView2PermissionRequestedEventArgs3> transient;
+              if (SUCCEEDED(args->get_State(&state)) &&
+                  state == COREWEBVIEW2_PERMISSION_STATE_DEFAULT &&
+                  SUCCEEDED(args->QueryInterface(IID_PPV_ARGS(&transient))) &&
+                  SUCCEEDED(transient->put_SavesInProfile(FALSE))) {
+                args->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY);
+              }
+              return S_OK;
+            }
             COREWEBVIEW2_PERMISSION_KIND kind;
-            if (FAILED(args->get_PermissionKind(&kind)) ||
+            if (!handle_notification_permission_ ||
+                FAILED(args->get_PermissionKind(&kind)) ||
                 kind != COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS) {
               return S_OK;
             }
@@ -2596,7 +2636,13 @@ void WebViewPlusInstance::NotifyTextureSize(size_t width, size_t height) {
 }
 
 void WebViewPlusInstance::SetVisible(bool visible) {
+  visible_ = visible;
   if (controller_) controller_->put_IsVisible(visible ? TRUE : FALSE);
+  Microsoft::WRL::ComPtr<ICoreWebView2Settings> settings;
+  if (webview_ && SUCCEEDED(webview_->get_Settings(&settings))) {
+    settings->put_AreDefaultScriptDialogsEnabled(
+        visible ? script_dialogs_enabled_ : FALSE);
+  }
   if (visible || !message_hwnd_) return;
   const HWND focused = GetFocus();
   if (focused && (focused == message_hwnd_ || IsChild(message_hwnd_, focused))) {
@@ -2865,6 +2911,7 @@ void WebViewPlusPluginCApi::RegisterWithRegistrar(
               GetBoolOr(*args, "hasWindowsNotificationCallback", false));
           instance->SetHandleNotificationPermission(
               GetBoolOr(*args, "hasNotificationPermissionCallback", false));
+          instance->SetVisible(!GetBoolOr(*args, "startsHidden", false));
 
           auto menu_it = args->find(EncodableValue(std::string("contextMenuItems")));
           if (menu_it != args->end()) {
@@ -2946,6 +2993,12 @@ void WebViewPlusPluginCApi::RegisterWithRegistrar(
         } else if (method == "park" || method == "resume") {
           auto it = g_instances.find(view_id);
           if (it != g_instances.end()) {
+            if (method == "resume") {
+              it->second->SetHandleNotifications(
+                  GetBoolOr(*args, "hasWindowsNotificationCallback", false));
+              it->second->SetHandleNotificationPermission(
+                  GetBoolOr(*args, "hasNotificationPermissionCallback", false));
+            }
             it->second->SetVisible(method == "resume");
           }
           result->Success();

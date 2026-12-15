@@ -661,7 +661,8 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
       _windowsTextureId = null;
     });
 
-    if (widget.onWindowsNotificationReceived != null) {
+    if (view?.onWindowsNotificationReceived == null &&
+        widget.onWindowsNotificationReceived != null) {
       _windowsNotifications = WindowsNotificationHandler(
         id,
         (notification) => widget.onWindowsNotificationReceived?.call(notification) ?? false,

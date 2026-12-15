@@ -139,7 +139,7 @@ class WebViewPlusInstance {
 
   // `onLoadResource` : actif seulement si Dart a fourni le callback.
   void SetInterceptResources(bool enabled) { intercept_resources_ = enabled; }
-  void SetHandleNotifications(bool enabled) { handle_notifications_ = enabled; }
+  void SetHandleNotifications(bool enabled);
   void SetHandleNotificationPermission(bool enabled) {
     handle_notification_permission_ = enabled;
   }
@@ -217,6 +217,8 @@ class WebViewPlusInstance {
   bool disable_printing_ = false;
   bool intercept_resources_ = false;
   bool handle_notifications_ = false;
+  bool visible_ = true;
+  BOOL script_dialogs_enabled_ = TRUE;
   struct ActiveNotification {
     Microsoft::WRL::ComPtr<ICoreWebView2Notification> notification;
     EventRegistrationToken close_token{};
