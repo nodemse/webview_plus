@@ -5,10 +5,20 @@ import 'webview_plus_user_script.dart';
 import 'webview_plus_desktop_scrollbar_theme.dart';
 
 enum AndroidPlatformViewType {
-  /// Hybrid Composition classique (génère parfois du jank d'animation, mais robuste).
+  /// Choix automatique : utilise [surfaceComposition] (TLHC) sur API 23+,
+  /// sinon [virtualDisplay]. Ce mode évite les plantages liés à HCPP
+  /// (EnableHcpp dans AndroidManifest) sur certains appareils.
+  auto,
+
+  /// Hybrid Composition classique. Avec `EnableHcpp` dans le manifest,
+  /// utilise HCPP (Android 10+) pour de meilleures performances, mais
+  /// peut planter sur certains appareils dont le GPU ne le supporte pas
+  /// réellement. Préférez [auto] ou [surfaceComposition] si vous avez
+  /// des plantages.
   hybridComposition,
 
-  /// Texture Layer Hybrid Composition (recommandé, API 23+).
+  /// Texture Layer Hybrid Composition (TLHC, API 23+). Stable et fluide,
+  /// ne dépend pas de HCPP. Recommandé.
   surfaceComposition,
 
   /// Virtual Display (TextureView). Défilement potentiellement moins fluide,
@@ -93,7 +103,7 @@ class WebviewSettings {
     this.disableLongPressContextMenuOnLinks = false,
     this.selectionTextColor,
     this.selectionHandleColor,
-    this.androidPlatformViewType = AndroidPlatformViewType.hybridComposition,
+    this.androidPlatformViewType = AndroidPlatformViewType.auto,
     this.allowsBackForwardNavigationGestures = false,
     this.allowsLinkPreview = false,
     this.disabledDefaultContextMenuItems = const <DefaultContextMenuItem>{},
@@ -224,7 +234,8 @@ class WebviewSettings {
   final Color? selectionHandleColor;
 
   /// Type de composition et rendu sur Android.
-  /// Par défaut : [AndroidPlatformViewType.hybridComposition].
+  /// Par défaut : [AndroidPlatformViewType.auto] (choisit TLHC sur API 23+).
+  /// Évite les plantages HCPP sur certains appareils.
   final AndroidPlatformViewType androidPlatformViewType;
 
   /// Autorise les gestes de balayage pour naviguer précédent/suivant (iOS).

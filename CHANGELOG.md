@@ -1,3 +1,7 @@
+## 1.0.5
+
+- **Android: fix HCPP crashes on some devices.** New default `AndroidPlatformViewType.auto` uses TLHC (Texture Layer Hybrid Composition) instead of Hybrid Composition + HCPP. TLHC is stable on API 23+ and does not depend on `EnableHcpp` in the manifest. Apps that had crashes with `EnableHcpp` on certain phones (some Xiaomi/Redmi, fake devices, low-end GPUs) now work without code changes. Use `hybridComposition` explicitly if you need HCPP and your devices support it.
+
 ## 1.0.4
 
 Faster WebViews everywhere: Android start-up, and every WebView (not just the first) on Windows and Linux.

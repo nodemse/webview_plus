@@ -1342,11 +1342,22 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
 
         AndroidPlatformViewType chosenType = widget.initialSettings.androidPlatformViewType;
 
+        // `auto` choisit TLHC (surfaceComposition) sur API 23+, sinon virtualDisplay.
+        // TLHC ne dépend pas de HCPP, donc évite les plantages sur certains appareils.
+        if (chosenType == AndroidPlatformViewType.auto) {
+          chosenType = canUseSurfaceComposition
+              ? AndroidPlatformViewType.surfaceComposition
+              : AndroidPlatformViewType.virtualDisplay;
+        }
+
         if (chosenType == AndroidPlatformViewType.surfaceComposition && !canUseSurfaceComposition) {
           chosenType = AndroidPlatformViewType.hybridComposition;
         }
 
         switch (chosenType) {
+          case AndroidPlatformViewType.auto:
+            // Déjà résolu ci-dessus, ne devrait jamais arriver ici.
+            throw StateError('AndroidPlatformViewType.auto should have been resolved');
           case AndroidPlatformViewType.surfaceComposition:
             platformWidget = PlatformViewLink(
               viewType: _kViewType,
