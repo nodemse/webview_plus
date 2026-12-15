@@ -21,6 +21,13 @@ class WebviewPlusPlatformView: WKWebView {
     private let channel: FlutterMethodChannel
     private let viewId: Int64
     private let registrar: FlutterPluginRegistrar
+    private var notificationBridge: AnyObject?
+    private var sessionClosed = false
+    var hasSessionViewport = false
+    private var hasInteractiveViewport: Bool { viewId >= 0 || hasSessionViewport }
+    override var acceptsFirstResponder: Bool {
+        hasInteractiveViewport && super.acceptsFirstResponder
+    }
 
     // -- Registre global des instances vivantes ------------------------------
     //
@@ -85,7 +92,8 @@ class WebviewPlusPlatformView: WKWebView {
     init(
         viewId: Int64,
         registrar: FlutterPluginRegistrar,
-        creationParams: [String: Any?]?
+        creationParams: [String: Any?]?,
+        beforeInitialLoad: ((WebviewPlusPlatformView) -> Void)? = nil
     ) {
         self.viewId = viewId
         self.registrar = registrar
@@ -104,6 +112,9 @@ class WebviewPlusPlatformView: WKWebView {
         configuration.setURLSchemeHandler(resourceHandler, forURLScheme: "app-assets")
 
         let settings = creationParams?["initialSettings"] as? [String: Any?]
+        if #available(macOS 14.0, *), beforeInitialLoad != nil {
+            configuration.preferences.inactiveSchedulingPolicy = .none
+        }
         if let extensions = settings?["interceptedResourceExtensions"] as? [String] {
             resourceHandler.interceptedExtensions = Set(extensions.map { $0.lowercased() })
         }
@@ -139,6 +150,12 @@ class WebviewPlusPlatformView: WKWebView {
         let cacheEnabled = (settings?["cacheEnabled"] as? Bool) ?? true
         if (settings?["domStorageEnabled"] as? Bool) == false || incognito || !cacheEnabled {
             configuration.websiteDataStore = .nonPersistent()
+        } else if let identifier = settings?["macOSDataStoreIdentifier"] as? String {
+            if #available(macOS 14.0, *), let id = UUID(uuidString: identifier) {
+                configuration.websiteDataStore = WKWebsiteDataStore(forIdentifier: id)
+            } else {
+                configuration.websiteDataStore = .nonPersistent()
+            }
         }
 
         // Accès `file://` élargi (voir `WebviewSettings.allowFileAccessFromFileURLs`
@@ -183,6 +200,18 @@ class WebviewPlusPlatformView: WKWebView {
             LeakAvoidingScriptMessageHandler(self), name: "WebviewPlusFontsLoaded")
         userContentController.add(
             LeakAvoidingScriptMessageHandler(self), name: "WebviewPlusPageCommitVisible")
+
+        if #available(macOS 11.0, *),
+           creationParams?["handlesMacOSNotifications"] as? Bool == true {
+            notificationBridge = WebviewPlusNotificationBridge.install(
+                in: self,
+                channel: channel,
+                profile: configuration.websiteDataStore.isPersistent
+                    ? (settings?["macOSDataStoreIdentifier"] as? String ?? "default")
+                    : nil,
+                hasInteractiveViewport: { [weak self] in self?.hasInteractiveViewport == true }
+            )
+        }
 
         // `onLoadResource` : les octets des ressources `app-assets://` dont
         // l'extension est interceptée partent vers Dart (Base64), qui peut
@@ -278,15 +307,24 @@ class WebviewPlusPlatformView: WKWebView {
         let initialUrl = creationParams?["initialUrl"] as? String
         let initialFile = creationParams?["initialFile"] as? String
         let initialData = creationParams?["initialData"] as? [String: Any?]
-        if let initialAsset = initialAsset {
-            loadFlutterAsset(initialAsset)
-        } else if let initialFile = initialFile {
-            loadFile(initialFile)
-        } else if let initialUrl = initialUrl, let url = URL(string: initialUrl) {
-            isNavigatingInternally = true
-            load(URLRequest(url: url))
-        } else if let initialData = initialData {
-            loadInitialData(initialData)
+        let loadInitialSource = { [weak self] in
+            guard let self, !self.sessionClosed else { return }
+            if let initialAsset {
+                self.loadFlutterAsset(initialAsset)
+            } else if let initialFile {
+                self.loadFile(initialFile)
+            } else if let initialUrl, let url = URL(string: initialUrl) {
+                self.isNavigatingInternally = true
+                self.load(URLRequest(url: url))
+            } else if let initialData {
+                self.loadInitialData(initialData)
+            }
+        }
+        beforeInitialLoad?(self)
+        if #available(macOS 11.0, *), let bridge = notificationBridge as? WebviewPlusNotificationBridge {
+            bridge.preparePermissionScript(loadInitialSource)
+        } else {
+            loadInitialSource()
         }
     }
 
@@ -313,6 +351,16 @@ class WebviewPlusPlatformView: WKWebView {
 
     deinit {
         Self.liveInstances.remove(self)
+    }
+
+    func closeSession() {
+        sessionClosed = true
+        hasSessionViewport = false
+        channel.setMethodCallHandler(nil)
+        stopLoading()
+        navigationDelegate = nil
+        uiDelegate = nil
+        removeFromSuperview()
     }
 
     // MARK: - Réglages
@@ -1005,8 +1053,15 @@ class WebviewPlusPlatformView: WKWebView {
 
         case "requestFocus":
             // La Webview devient first responder : le clavier lui arrive.
-            window?.makeFirstResponder(self)
+            if hasInteractiveViewport { window?.makeFirstResponder(self) }
             result(nil)
+        case "dispatchNotificationClick":
+            guard #available(macOS 11.0, *), let id = call.arguments as? Int,
+                  let bridge = notificationBridge as? WebviewPlusNotificationBridge else {
+                result(nil)
+                return
+            }
+            bridge.dispatchClick(id) { result(nil) }
         case "reload":
             reload()
             result(nil)
@@ -1120,6 +1175,17 @@ extension WebviewPlusPlatformView: WKNavigationDelegate {
 // MARK: - WKUIDelegate
 
 extension WebviewPlusPlatformView: WKUIDelegate {
+    @available(macOS 12.0, *)
+    func webView(
+        _ webView: WKWebView,
+        requestMediaCapturePermissionFor origin: WKSecurityOrigin,
+        initiatedByFrame frame: WKFrameInfo,
+        type: WKMediaCaptureType,
+        decisionHandler: @escaping (WKPermissionDecision) -> Void
+    ) {
+        decisionHandler(hasInteractiveViewport ? .prompt : .deny)
+    }
+
     // Laisse s'ouvrir les popups/nouveaux onglets (window.open, target=_blank)
     // dans la même Webview plutôt que de les avaler silencieusement.
     func webView(

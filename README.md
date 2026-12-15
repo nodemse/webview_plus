@@ -507,3 +507,23 @@ GTK). Le widget `WebviewWidget` perce un trou transparent à son emplacement.
 - Variable `WEBVIEW_PLUS_LINUX_MODE=texture` : force l'ancien mode texture.
 - Si WebKit affiche un écran noir avec certains pilotes GPU :
   `WEBKIT_DISABLE_DMABUF_RENDERER=1` (ou `WEBKIT_DISABLE_COMPOSITING_MODE=1`).
+
+### Retained WKWebView and notifications on macOS
+
+Use `WebviewPlusMacOSView` to keep the same WKWebView when its Flutter viewport is removed. Call
+`startInBackground(url: ...)` to load a site before attaching a widget, or supply an initial source
+on the first `WebviewWidget(macOSView: browser)`. Attach to only one widget at a time in the same
+Flutter window. Call `close()` when the browser is no longer needed.
+
+The optional `onNotificationReceived` callback on the handle stays active between attachments.
+When the widget is mounted, its `onNotificationPermissionRequested` callback can ask for consent.
+A callback result of `true` enables notifications for that origin, subject to macOS notification
+authorization. While parked the browser uses its stored decision and defers new prompts until
+a viewport is attached. For a widget-owned browser, use `onMacOSNotificationReceived` instead.
+
+The host displays a notification when the callback supplies a title, removes it on a null title,
+and calls `browser.reportNotificationClicked(id)` when the user clicks it. This bridge supports
+main-frame `new Notification(...)` on secure origins. The host chooses how to restore or activate
+its window. macOS 14+ allows an explicit profile via `WebviewSettings.macOSDataStoreIdentifier` and
+supports running WebKit tasks when the Flutter window is out of view. A site may still defer work
+until its window becomes visible.

@@ -89,6 +89,7 @@ class WebviewSettings {
     this.initialBackgroundColor,
     this.userAgent,
     this.isInspectable = false,
+    this.macOSDataStoreIdentifier,
     this.disableContextMenu = false,
     this.disableLongPressContextMenuOnLinks = false,
     this.selectionTextColor,
@@ -183,6 +184,11 @@ class WebviewSettings {
   /// Active l'inspection à distance via Chrome DevTools / Safari Web
   /// Inspector. À réserver au mode debug.
   final bool isInspectable;
+
+  /// On macOS 14+, a UUID for a persistent WebKit data store. Use the same
+  /// value across launches to reuse cookies, site data and notification choices.
+  /// A requested store is isolated and nonpersistent on older macOS versions.
+  final String? macOSDataStoreIdentifier;
 
   /// Désactive entièrement le menu contextuel natif (sélection de texte,
   /// copier/coller, "ouvrir l'image", etc.) déclenché par un appui long.
@@ -437,6 +443,8 @@ class WebviewSettings {
         'initialBackgroundColor': initialBackgroundColor?.toARGB32(),
         'userAgent': userAgent,
         'isInspectable': isInspectable,
+        if (macOSDataStoreIdentifier != null)
+          'macOSDataStoreIdentifier': macOSDataStoreIdentifier,
         'disableContextMenu': disableContextMenu,
         'disableLongPressContextMenuOnLinks': disableLongPressContextMenuOnLinks,
         'selectionTextColor': selectionTextColor?.toARGB32(),
