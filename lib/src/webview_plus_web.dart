@@ -308,6 +308,11 @@ class WebviewPlusWebController implements WebviewPlusController {
   }
 
   @override
+  Future<void> showSoftKeyboard() async {
+    // Sans effet sur web (le navigateur gère le clavier).
+  }
+
+  @override
   Future<void> reload() async {
     _pendingReload = true;
     _onNavigationStart(Uri.parse(_iframe.hasAttribute('srcdoc') ? 'about:srcdoc' : _iframe.src));

@@ -1,3 +1,11 @@
+## 1.0.7
+
+- **Web: fix missing `showSoftKeyboard` implementation.** The web controller now implements the method (no-op, as browsers handle the keyboard).
+
+## 1.0.6
+
+- **Android: `WebviewPlusController.showSoftKeyboard()`.** Focuses the WebView and calls `InputMethodManager.showSoftInput`, to bring the keyboard back right after a Flutter dialog closed it (the keyboard stays open for the editable field focused in the page). No-op on other platforms.
+
 ## 1.0.5
 
 - **Android: fix HCPP crashes on some devices.** New default `AndroidPlatformViewType.auto` uses TLHC (Texture Layer Hybrid Composition) instead of Hybrid Composition + HCPP. TLHC is stable on API 23+ and does not depend on `EnableHcpp` in the manifest. Apps that had crashes with `EnableHcpp` on certain phones (some Xiaomi/Redmi, fake devices, low-end GPUs) now work without code changes. Use `hybridComposition` explicitly if you need HCPP and your devices support it.
