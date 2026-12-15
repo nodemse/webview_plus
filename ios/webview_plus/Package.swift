@@ -9,6 +9,7 @@ let package = Package(
         .iOS("13.0")
     ],
     products: [
+        .library(name: "webview-plus", targets: ["webview_plus"]),
         .library(name: "flutter-webview", targets: ["webview_plus"])
     ],
     dependencies: [
