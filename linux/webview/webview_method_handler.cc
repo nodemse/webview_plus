@@ -1,4 +1,5 @@
 #include "webview/webview_internal.h"
+#include "webview/retained_session.h"
 #include "common/method_channel_utils.h"
 
 #include <cstring>
@@ -86,6 +87,7 @@ void eval_finished_cb(GObject *object, GAsyncResult *result, gpointer user_data)
 void handle_instance_method_call(LinuxWebview *webview,
                                  FlMethodCall *method_call) {
   const gchar *method = fl_method_call_get_name(method_call);
+  if (retained_webview_method(webview, method_call)) return;
   FlValue *args = fl_method_call_get_args(method_call);
   if (webview->disposed || webview->web_view == nullptr) {
     respond(method_call,

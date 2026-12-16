@@ -90,8 +90,16 @@ abstract class WebviewPlusController {
   bool hasJavaScriptHandler(String handlerName);
 }
 
-/// Callback appelé à chaque tentative de navigation.
-/// Retourner `true` autorise la navigation, `false` la bloque.
+/// Notification event from an externally owned native session.
+/// A null title withdraws the notification.
+typedef WebviewNotificationCallback = FutureOr<bool> Function(
+  int id, {
+  required Uri origin,
+  required String? title,
+  required String? body,
+  required bool silent,
+});
+
 typedef NavigationRequestCallback = FutureOr<bool> Function(WebviewPlusController controller, Uri uri);
 
 /// Callback appelé lorsque du JavaScript envoie un message via
@@ -231,6 +239,8 @@ class WebviewBaseController implements WebviewPlusController {
   final MethodChannel _channel;
 
   NavigationRequestCallback? _onNavigationRequest;
+  FutureOr<bool?> Function(Uri, List<String>)? _onLinuxPermissionRequested;
+  WebviewNotificationCallback? _onNotification;
   WebviewMessageCallback? _onMessageReceived;
   WebviewLoadCallback? _onLoadStart;
   WebviewLoadCallback? _onLoadStop;
@@ -258,6 +268,8 @@ class WebviewBaseController implements WebviewPlusController {
   static WebviewBaseController init(
     int viewId, {
     NavigationRequestCallback? onNavigationRequest,
+    FutureOr<bool?> Function(Uri, List<String>)? onLinuxPermissionRequested,
+    WebviewNotificationCallback? onNotification,
     WebviewMessageCallback? onMessageReceived,
     WebviewLoadCallback? onLoadStart,
     WebviewLoadCallback? onLoadStop,
@@ -283,6 +295,8 @@ class WebviewBaseController implements WebviewPlusController {
     // d'une ancienne page partait vers la mauvaise Webview).
     final controller = WebviewBaseController._(channel)
       .._onNavigationRequest = onNavigationRequest
+      .._onLinuxPermissionRequested = onLinuxPermissionRequested
+      .._onNotification = onNotification
       .._onMessageReceived = onMessageReceived
       .._onLoadStart = onLoadStart
       .._onLoadStop = onLoadStop
@@ -351,6 +365,33 @@ class WebviewBaseController implements WebviewPlusController {
         final String message = call.arguments as String;
         _onMessageReceived?.call(this, message);
         return null;
+
+      case 'onLinuxPermissionRequested':
+        final arguments = call.arguments;
+        if (arguments case {
+          'origin': final String address,
+          'resources': final List resources,
+        }) {
+          final origin = Uri.tryParse(address);
+          if (origin != null &&
+              origin.hasAuthority &&
+              resources.every((resource) => resource is String)) {
+            return await _onLinuxPermissionRequested?.call(origin, resources.cast<String>());
+          }
+        }
+        return null;
+
+      case 'onNotification':
+        final arguments = call.arguments as Map;
+        final origin = Uri.parse(arguments['origin'] as String);
+        return await _onNotification?.call(
+              arguments['id'] as int,
+              origin: origin,
+              title: arguments['title'] as String?,
+              body: arguments['body'] as String?,
+              silent: arguments['silent'] == true,
+            ) ??
+            false;
 
       case 'onLoadStart':
         final String url = call.arguments as String;

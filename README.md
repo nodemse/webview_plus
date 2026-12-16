@@ -507,3 +507,38 @@ GTK). Le widget `WebviewWidget` perce un trou transparent à son emplacement.
 - Variable `WEBVIEW_PLUS_LINUX_MODE=texture` : force l'ancien mode texture.
 - Si WebKit affiche un écran noir avec certains pilotes GPU :
   `WEBKIT_DISABLE_DMABUF_RENDERER=1` (ou `WEBKIT_DISABLE_COMPOSITING_MODE=1`).
+
+
+### Opt-in retained Linux sessions
+
+`WebviewPlusLinuxView(id, controller)` keeps a Linux WebKitGTK view alive while
+Flutter widgets move or disappear. Create `WebviewBaseController.init` and its
+`onLinuxPermissionRequested` / `onNotification` callbacks before `attach`.
+Pass a private absolute `userDataFolder` and the main `flutterViewId`; then pass
+the same owner through `WebviewWidget(linuxView: owner)`. Disposing that widget
+parks the native view. Explicitly call `owner.close()` at account/application
+shutdown. Concurrent attaches create once; attachment leases prevent an old
+widget from hiding a newer one.
+
+The host Flutter view must be an overlay child of `GtkOverlay`, above the native
+WebKit views and below host overlays. Existing native title bars/resize handles
+keep their stacking order. The Linux root channel exposes `isAvailable`,
+`setInputEnabled` for host editing gestures, and `activateWindow` accepting the
+notification daemon's activation token. Notification clicks are dispatched to
+the original document with `dispatchNotificationClick`; withdrawals use
+`closeNotification`. The application presents the system notification once.
+
+Persistent HTTPS permission decisions are scoped to the supplied data folder
+and origin. A WebProcess extension checks frame origins before grants and
+permission queries. WebKitGTK's public permission request omits the requesting
+frame origin, so this opt-in mode conservatively denies permissions after any
+cross-origin/opaque iframe has appeared, until a top-level reload. This policy
+prevents a frame from borrowing a top-level grant. Revocation stops capture and
+reloads the document to clear WebKit's cached decision.
+
+Without WebKitGTK 4.1 development files (GTK 3, >=2.40), Linux builds an
+unavailable adapter so applications with another browser engine remain
+buildable. Capture support does not guarantee WebRTC calling: the tested distro
+packages lack RTCPeerConnection, and WebKit disabled WebRTC in the 2.54 stable
+branch while replacing its backend:
+https://bugs.webkit.org/show_bug.cgi?id=321290

@@ -83,6 +83,7 @@ typedef struct {
   // Mode intégré : le WebKitWebView est un vrai widget GTK sous la FlView
   // (pas de texture). Voir `rendering/texture_bridge_linux.h`.
   gboolean embedded;
+  gboolean input_enabled;
   gchar **intercepted_extensions;  // NULL-terminated, minuscules
 
   // Empêche de renvoyer `onNavigationRequest` pour les navigations
