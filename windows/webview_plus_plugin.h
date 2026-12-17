@@ -193,6 +193,9 @@ class WebViewPlusInstance {
   int64_t texture_id_ = -1;
 
   std::string initial_url_;
+  bool capture_initial_navigation_ = false;
+  std::optional<UINT64> initial_navigation_id_;
+  std::optional<bool> initial_navigation_failed_;
   std::string initial_asset_;
   std::string initial_file_;
   std::string user_data_folder_;

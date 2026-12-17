@@ -43,6 +43,16 @@ class WebviewPlusWindowsView {
     }));
   }
 
+  /// Whether [startInBackground] failed to load its initial URL.
+  /// Returns null if there was no preload or its result is still pending.
+  Future<bool?> getInitialNavigationFailed() async {
+    if (_closing != null || _creation == null) return null;
+    await _creation;
+    if (_closing != null) return null;
+    return MethodChannel('webview_plus_$_id')
+        .invokeMethod<bool>('getInitialNavigationFailed');
+  }
+
   Future<int> _attach(Object owner, Map<String, Object?> options) {
     if (_closing != null) throw StateError('The Windows web view is closed.');
     if (_owner != null) {

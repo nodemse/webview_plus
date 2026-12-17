@@ -740,7 +740,13 @@ WebViewPlusInstance::WebViewPlusInstance(
         const std::string& method = call.method_name();
         const auto* args = std::get_if<EncodableMap>(call.arguments());
 
-        if (method == "loadUrl" && args) {
+        if (method == "getInitialNavigationFailed") {
+          if (initial_navigation_failed_.has_value()) {
+            result->Success(EncodableValue(initial_navigation_failed_.value()));
+          } else {
+            result->Success();
+          }
+        } else if (method == "loadUrl" && args) {
           auto it = args->find(EncodableValue("url"));
           if (it != args->end()) {
             LoadUrl(Utf8ToWide(std::get<std::string>(it->second)));
@@ -1174,24 +1180,38 @@ void WebViewPlusInstance::InitializeWebView2() {
                       [this](ICoreWebView2* sender,
                              ICoreWebView2NavigationStartingEventArgs* args)
                           -> HRESULT {
-                        if (is_navigating_internally_) {
+                        LPWSTR uri = nullptr;
+                        args->get_Uri(&uri);
+                        std::string url = WideToUtf8(uri);
+                        if (uri) CoTaskMemFree(uri);
+
+                        UINT64 navigation_id = 0;
+                        const bool has_navigation_id =
+                            SUCCEEDED(args->get_NavigationId(&navigation_id));
+                        if (capture_initial_navigation_ && has_navigation_id &&
+                            !url.empty() &&
+                            (url != "about:blank" || url == initial_url_)) {
+                          initial_navigation_id_ = navigation_id;
+                          capture_initial_navigation_ = false;
+                        } else if (has_navigation_id &&
+                                   initial_navigation_id_.has_value() &&
+                                   initial_navigation_id_.value() != navigation_id) {
+                          // Never replay a load that a newer navigation replaced.
+                          initial_navigation_id_.reset();
+                          initial_navigation_failed_ = false;
+                        }
+
+                        // Preserve the redirect chain of a background load
+                        // started before a widget could supply a policy callback.
+                        if (is_navigating_internally_ ||
+                            (has_navigation_id &&
+                             initial_navigation_id_ == navigation_id)) {
                           is_navigating_internally_ = false;
-
-                          LPWSTR uri = nullptr;
-                          args->get_Uri(&uri);
-                          std::string url = WideToUtf8(uri);
-                          if (uri) CoTaskMemFree(uri);
-
                           channel_->InvokeMethod(
                               "onLoadStart",
                               std::make_unique<EncodableValue>(url));
                           return S_OK;
                         }
-
-                        LPWSTR uri = nullptr;
-                        args->get_Uri(&uri);
-                        std::string url = WideToUtf8(uri);
-                        if (uri) CoTaskMemFree(uri);
 
                         args->put_Cancel(TRUE);
                         channel_->InvokeMethod(
@@ -1222,6 +1242,18 @@ void WebViewPlusInstance::InitializeWebView2() {
                           -> HRESULT {
                         BOOL success = TRUE;
                         args->get_IsSuccess(&success);
+                        COREWEBVIEW2_WEB_ERROR_STATUS status =
+                            COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
+                        if (!success) args->get_WebErrorStatus(&status);
+                        UINT64 navigation_id = 0;
+                        if (initial_navigation_id_.has_value() &&
+                            SUCCEEDED(args->get_NavigationId(&navigation_id)) &&
+                            navigation_id == initial_navigation_id_.value()) {
+                          initial_navigation_failed_ =
+                              !success && status !=
+                                  COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED;
+                          initial_navigation_id_.reset();
+                        }
 
                         LPWSTR uri = nullptr;
                         if (webview_) webview_->get_Source(&uri);
@@ -1233,10 +1265,6 @@ void WebViewPlusInstance::InitializeWebView2() {
                               "onLoadStop",
                               std::make_unique<EncodableValue>(url));
                         } else {
-                          COREWEBVIEW2_WEB_ERROR_STATUS status =
-                              COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
-                          args->get_WebErrorStatus(&status);
-
                           EncodableMap error_map;
                           error_map[EncodableValue("url")] = EncodableValue(url);
                           error_map[EncodableValue("code")] =
@@ -1317,7 +1345,16 @@ void WebViewPlusInstance::InitializeWebView2() {
                 LoadFile(Utf8ToWide(initial_file_));
               } else if (!initial_url_.empty()) {
                 is_navigating_internally_ = true;
-                webview_->Navigate(Utf8ToWide(initial_url_).c_str());
+                capture_initial_navigation_ = !visible_;
+                const HRESULT navigation_result =
+                    webview_->Navigate(Utf8ToWide(initial_url_).c_str());
+                if (FAILED(navigation_result)) {
+                  is_navigating_internally_ = false;
+                  if (capture_initial_navigation_) {
+                    capture_initial_navigation_ = false;
+                    initial_navigation_failed_ = true;
+                  }
+                }
               } else if (!initial_data_.empty()) {
                 // ⚠️ WebView2 ne propose pas d'équivalent à
                 // `loadDataWithBaseURL`/`loadHTMLString(baseURL:)` : le
@@ -3134,4 +3171,4 @@ WebViewPlusPluginCApi::WebViewPlusPluginCApi(
 
 WebViewPlusPluginCApi::~WebViewPlusPluginCApi() {}
 
-}  // namespace webview_plus
+}  // namespace webview_plus

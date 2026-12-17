@@ -114,6 +114,41 @@ void main() {
   );
 
   testWidgets(
+    'a background load result is available before a widget is attached',
+    (tester) async {
+      final messenger = tester.binding.defaultBinaryMessenger;
+      final view = WebviewPlusWindowsView();
+      bool? failed;
+      late MethodChannel navigation;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method != 'create') return null;
+        navigation = MethodChannel('webview_plus_${call.arguments['viewId']}');
+        messenger.setMockMethodCallHandler(navigation, (call) async {
+          return call.method == 'getInitialNavigationFailed' ? failed : null;
+        });
+        return {'textureId': 4};
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      expect(await view.getInitialNavigationFailed(), isNull);
+      await view.startInBackground(initialUrl: 'https://example.test/');
+      addTearDown(() => messenger.setMockMethodCallHandler(navigation, null));
+      expect(await view.getInitialNavigationFailed(), isNull);
+      failed = true;
+      expect(await view.getInitialNavigationFailed(), isTrue);
+      await tester.pumpWidget(
+        MaterialApp(home: WebviewWidget(windowsView: view)),
+      );
+      await tester.pump();
+      expect(find.byType(Texture), findsOneWidget);
+      expect(await view.getInitialNavigationFailed(), isTrue);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await view.close();
+      expect(await view.getInitialNavigationFailed(), isNull);
+    },
+    variant: windows,
+  );
+
+  testWidgets(
     'a supplied browser keeps its texture across widget attachments',
     (tester) async {
       final messenger = tester.binding.defaultBinaryMessenger;
