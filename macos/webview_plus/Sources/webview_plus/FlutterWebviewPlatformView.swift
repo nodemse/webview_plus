@@ -83,6 +83,7 @@ class WebviewPlusPlatformView: WKWebView {
     // l'on a nous-mêmes déclenchées suite à une validation Dart (ou via
     // loadUrl/reload/goBack/goForward), pour éviter une boucle infinie.
     private var isNavigatingInternally = false
+    private var initialSessionLoad: (navigation: WKNavigation, originalURL: URL, committedURL: URL?)?
 
     // Dernier script CSS de thème de scrollbar généré (voir
     // `buildScrollbarCssScript`), rejoué tel quel par `setScrollbarTheme`
@@ -315,7 +316,10 @@ class WebviewPlusPlatformView: WKWebView {
                 self.loadFile(initialFile)
             } else if let initialUrl, let url = URL(string: initialUrl) {
                 self.isNavigatingInternally = true
-                self.load(URLRequest(url: url))
+                let navigation = self.load(URLRequest(url: url))
+                if beforeInitialLoad != nil, let navigation {
+                    self.initialSessionLoad = (navigation, url, nil)
+                }
             } else if let initialData {
                 self.loadInitialData(initialData)
             }
@@ -356,6 +360,7 @@ class WebviewPlusPlatformView: WKWebView {
     func closeSession() {
         sessionClosed = true
         hasSessionViewport = false
+        initialSessionLoad = nil
         channel.setMethodCallHandler(nil)
         stopLoading()
         navigationDelegate = nil
@@ -1126,6 +1131,9 @@ extension WebviewPlusPlatformView: WKNavigationDelegate {
     // Navigation validée : le nouveau document commence à recevoir son
     // contenu (équivalent de `ContentLoading` de WebView2).
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        if let initialSessionLoad, initialSessionLoad.navigation === navigation {
+            self.initialSessionLoad?.committedURL = webView.url
+        }
         channel.invokeMethod("onContentLoading", arguments: webView.url?.absoluteString ?? "")
     }
 
@@ -1148,22 +1156,37 @@ extension WebviewPlusPlatformView: WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        if let initialSessionLoad, initialSessionLoad.navigation === navigation {
+            self.initialSessionLoad = nil
+        }
         channel.invokeMethod("onLoadStop", arguments: webView.url?.absoluteString ?? "")
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        reportError(error, url: webView.url?.absoluteString ?? "")
+        reportError(error, navigation: navigation, url: webView.url?.absoluteString ?? "")
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        reportError(error, url: webView.url?.absoluteString ?? "")
+        reportError(error, navigation: navigation, url: webView.url?.absoluteString ?? "")
     }
 
-    private func reportError(_ error: Error, url: String) {
+    private func reportError(_ error: Error, navigation: WKNavigation?, url: String) {
         let nsError = error as NSError
         // Ignore l'annulation volontaire d'une navigation (ex: `loadUrl`
         // appelé pendant qu'un chargement précédent était encore en cours).
         if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled { return }
+        if let initialSessionLoad, initialSessionLoad.navigation === navigation {
+            self.initialSessionLoad = nil
+            // A cross-origin redirect handled by a service worker can lose its response
+            // during a WebKit process swap. Start directly at the committed URL once.
+            if nsError.domain == "WebKitInternal", nsError.code == 0,
+               let committedURL = initialSessionLoad.committedURL,
+               committedURL.host != initialSessionLoad.originalURL.host,
+               committedURL.scheme == "https" || committedURL.scheme == "http",
+               load(URLRequest(url: committedURL)) != nil {
+                return
+            }
+        }
         channel.invokeMethod("onReceivedError", arguments: [
             "url": url,
             "code": nsError.code,
