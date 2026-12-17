@@ -46,19 +46,69 @@ std::string group(const std::string& address) {
   g_free(hash);
   return key;
 }
-GKeyFile* ledger(State* s) {
+GKeyFile* ledger(const std::string& path) {
   auto* file = g_key_file_new();
-  if (!s->permissions.empty()) g_key_file_load_from_file(file, s->permissions.c_str(), G_KEY_FILE_NONE, nullptr);
+  if (!path.empty()) g_key_file_load_from_file(file, path.c_str(), G_KEY_FILE_NONE, nullptr);
   return file;
 }
-void persist(State* s, GKeyFile* file) {
-  if (s->permissions.empty()) return;
+GKeyFile* ledger(State* s) { return ledger(s->permissions); }
+void persist(const std::string& path, GKeyFile* file) {
+  if (path.empty()) return;
   gsize size = 0;
   gchar* data = g_key_file_to_data(file, &size, nullptr);
-  g_file_set_contents_full(s->permissions.c_str(), data, size,
-      static_cast<GFileSetContentsFlags>(G_FILE_SET_CONTENTS_CONSISTENT | G_FILE_SET_CONTENTS_DURABLE), 0600, nullptr);
+  g_autoptr(GError) error = nullptr;
+  if (!g_file_set_contents_full(path.c_str(), data, size,
+      static_cast<GFileSetContentsFlags>(G_FILE_SET_CONTENTS_CONSISTENT | G_FILE_SET_CONTENTS_DURABLE), 0600, &error))
+    g_warning("Cannot persist WebKit site permissions: %s", error->message);
   g_free(data);
 }
+void persist(State* s, GKeyFile* file) { persist(s->permissions, file); }
+
+void remember_origin(GKeyFile* file, const std::string& address) {
+  // Keep the hashed groups used by earlier builds, while retaining enough
+  // information to initialize WebKit's per-origin Notification.permission map.
+  g_key_file_set_string(file, group(address).c_str(), "origin", address.c_str());
+}
+void initialize_notifications(WebKitWebContext* context, gpointer) {
+  auto* path = static_cast<std::string*>(g_object_get_data(G_OBJECT(context), "retained-permissions"));
+  if (!path) return;
+  auto* file = ledger(*path);
+  g_auto(GStrv) groups = g_key_file_get_groups(file, nullptr);
+  GList* allowed = nullptr;
+  GList* denied = nullptr;
+  for (gchar** key = groups; key && *key; ++key) {
+    g_autofree gchar* address = g_key_file_get_string(file, *key, "origin", nullptr);
+    if (!address || !g_str_has_prefix(address, "https://") || group(address) != *key ||
+        !g_key_file_has_key(file, *key, "notification", nullptr)) continue;
+    auto* security = webkit_security_origin_new_for_uri(address);
+    if (g_key_file_get_boolean(file, *key, "notification", nullptr)) allowed = g_list_prepend(allowed, security);
+    else denied = g_list_prepend(denied, security);
+  }
+  webkit_web_context_initialize_notification_permissions(context, allowed, denied);
+  for (auto* item = allowed; item; item = item->next)
+    webkit_security_origin_unref(static_cast<WebKitSecurityOrigin*>(item->data));
+  for (auto* item = denied; item; item = item->next)
+    webkit_security_origin_unref(static_cast<WebKitSecurityOrigin*>(item->data));
+  g_list_free(allowed);
+  g_list_free(denied);
+  g_key_file_unref(file);
+}
+void migrate_known_origin(WebKitWebContext* context, const char* uri) {
+  auto* path = static_cast<std::string*>(g_object_get_data(G_OBJECT(context), "retained-permissions"));
+  if (!path || !uri) return;
+  auto* security = webkit_security_origin_new_for_uri(uri);
+  g_autofree gchar* address = webkit_security_origin_to_string(security);
+  webkit_security_origin_unref(security);
+  if (!address || !g_str_has_prefix(address, "https://")) return;
+  auto* file = ledger(*path);
+  const auto key = group(address);
+  if (g_key_file_has_group(file, key.c_str()) && !g_key_file_has_key(file, key.c_str(), "origin", nullptr)) {
+    remember_origin(file, address);
+    persist(*path, file);
+  }
+  g_key_file_unref(file);
+}
+
 void notification_event(LinuxWebview* view, int id, WebKitNotification* n, bool closed) {
   if (view->disposed) return;
   g_autoptr(FlValue) args = fl_value_new_map();
@@ -122,6 +172,7 @@ void permission_finished(GObject* object, GAsyncResult* result, gpointer data) {
     auto* s = state(ctx->view);
     auto* file = ledger(s);
     for (auto& r : ctx->resources) g_key_file_set_boolean(file, group(ctx->origin).c_str(), r.c_str(), allow);
+    remember_origin(file, ctx->origin);
     persist(s, file);
     g_key_file_unref(file);
   }
@@ -150,6 +201,10 @@ void permission_decide(Permission* ctx) {
     granted &= allowed;
     denied |= exists && !allowed;
   }
+  if ((granted || denied) && !g_key_file_has_key(file, group(address).c_str(), "origin", nullptr)) {
+    remember_origin(file, address);
+    persist(s, file);
+  }
   g_key_file_unref(file);
   if (granted || denied) {
     if (granted) webkit_permission_request_allow(request); else webkit_permission_request_deny(request);
@@ -163,6 +218,12 @@ void permission_decide(Permission* ctx) {
   fl_value_set_string_take(args, "resources", list);
   fl_method_channel_invoke_method(view->channel, "onLinuxPermissionRequested", args, nullptr, permission_finished, ctx);
 }
+bool notification_frames_are_protected() {
+  // Notification::requestPermission gained the top-origin check in 2.52.
+  // Older runtimes must retain the conservative frame inventory policy.
+  return webkit_get_major_version() > 2 ||
+      (webkit_get_major_version() == 2 && webkit_get_minor_version() >= 52);
+}
 void media_scope_finished(GObject* object, GAsyncResult* result, gpointer data) {
   auto* ctx = static_cast<Permission*>(data);
   g_autoptr(GError) error = nullptr;
@@ -172,7 +233,11 @@ void media_scope_finished(GObject* object, GAsyncResult* result, gpointer data) 
   auto* value = reply ? webkit_user_message_get_parameters(reply) : nullptr;
   if (value && g_variant_is_of_type(value, G_VARIANT_TYPE("(bs)"))) g_variant_get(value, "(b&s)", &safe, &top);
   bool current = !ctx->view->disposed && state(ctx->view)->generation == ctx->generation && origin(ctx->view) == ctx->origin;
-  if (safe && top && ctx->origin == top && current) permission_decide(ctx);
+  // WebCore rejects cross-origin iframe notification requests itself (see
+  // Notification::requestPermission). Unrelated frames must not suppress a
+  // top-origin notification prompt. Media still requires the strict inventory.
+  bool notification = notification_frames_are_protected() && ctx->resources.size() == 1 && ctx->resources.front() == "notification";
+  if ((safe || notification) && top && ctx->origin == top && current) permission_decide(ctx);
   else { webkit_permission_request_deny(ctx->request); permission_release(ctx); }
   if (reply) g_object_unref(reply);
 }
@@ -214,7 +279,7 @@ void query_scope_finished(GObject* object, GAsyncResult* result, gpointer data) 
   auto* value = reply ? webkit_user_message_get_parameters(reply) : nullptr;
   if (value && g_variant_is_of_type(value, G_VARIANT_TYPE("(bs)"))) g_variant_get(value, "(b&s)", &safe, &top);
   WebKitPermissionState permission = WEBKIT_PERMISSION_STATE_DENIED;
-  if (!ctx->view->disposed && state(ctx->view)->generation == ctx->generation && safe && top &&
+  if (!ctx->view->disposed && state(ctx->view)->generation == ctx->generation && (safe || (notification_frames_are_protected() && ctx->resource == "notification")) && top &&
       ctx->address == top && origin(ctx->view) == ctx->address) {
     auto* file = ledger(state(ctx->view));
     permission = WEBKIT_PERMISSION_STATE_PROMPT;
@@ -263,6 +328,9 @@ WebKitWebView* retained_webview_new(WebKitUserContentManager* manager, FlValue* 
     std::string cache = std::string(folder) + "/cache";
     auto* data = webkit_website_data_manager_new("base-data-directory", folder, "base-cache-directory", cache.c_str(), nullptr);
     context = webkit_web_context_new_with_website_data_manager(data);
+    g_object_set_data_full(G_OBJECT(context), "retained-permissions", new std::string(std::string(folder) + "/permissions.ini"),
+                          [](gpointer value) { delete static_cast<std::string*>(value); });
+    g_signal_connect(context, "initialize-notification-permissions", G_CALLBACK(initialize_notifications), nullptr);
     Dl_info module = {};
     if (dladdr(reinterpret_cast<void*>(retained_webview_new), &module) && module.dli_fname) {
       gchar* lib = g_path_get_dirname(module.dli_fname);
@@ -276,6 +344,9 @@ WebKitWebView* retained_webview_new(WebKitUserContentManager* manager, FlValue* 
     webkit_cookie_manager_set_persistent_storage(webkit_web_context_get_cookie_manager(context), cookies.c_str(), WEBKIT_COOKIE_PERSISTENT_STORAGE_SQLITE);
     contexts().emplace(folder, Context{context, 1});
   }
+  const char* initial = map_lookup_string(params, "initialUrl");
+  if (!initial) initial = map_lookup_string(map_lookup(params, "initialData"), "baseUrl");
+  migrate_known_origin(context, initial);
   auto* view = WEBKIT_WEB_VIEW(g_object_new(WEBKIT_TYPE_WEB_VIEW, "web-context", context, "user-content-manager", manager, nullptr));
   g_object_weak_ref(G_OBJECT(view), release_context, new std::string(folder));
   return view;
@@ -319,7 +390,14 @@ gboolean retained_webview_method(LinuxWebview* view, FlMethodCall* call) {
     if (resource && (g_str_equal(resource, "microphone") || g_str_equal(resource, "camera") || g_str_equal(resource, "notification"))) {
       bool allow = map_lookup_bool(args, "allow", FALSE);
       g_key_file_set_boolean(file, group(address).c_str(), resource, allow);
+      remember_origin(file, address);
       persist(s, file);
+      if (g_str_equal(resource, "notification")) {
+        // Notification.permission is a WebProcess-local cache. A document
+        // reload alone retains it, including a revoked grant. Relaunch this
+        // process so initialize-notification-permissions seeds the new choice.
+        webkit_web_view_terminate_web_process(view->web_view);
+      }
       webkit_web_view_reload(view->web_view);
       if (!allow && g_str_equal(resource, "camera")) webkit_web_view_set_camera_capture_state(view->web_view, WEBKIT_MEDIA_CAPTURE_STATE_NONE);
       if (!allow && g_str_equal(resource, "microphone")) webkit_web_view_set_microphone_capture_state(view->web_view, WEBKIT_MEDIA_CAPTURE_STATE_NONE);

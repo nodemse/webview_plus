@@ -529,12 +529,21 @@ the original document with `dispatchNotificationClick`; withdrawals use
 `closeNotification`. The application presents the system notification once.
 
 Persistent HTTPS permission decisions are scoped to the supplied data folder
-and origin. A WebProcess extension checks frame origins before grants and
-permission queries. WebKitGTK's public permission request omits the requesting
-frame origin, so this opt-in mode conservatively denies permissions after any
-cross-origin/opaque iframe has appeared, until a top-level reload. This policy
-prevents a frame from borrowing a top-level grant. Revocation stops capture and
-reloads the document to clear WebKit's cached decision.
+and origin. A WebProcess extension checks frame origins before media grants and
+permission queries. WebKitGTK's public media request omits the requesting frame
+origin, so this mode conservatively denies microphone/camera after any
+cross-origin/opaque iframe has appeared, until a top-level reload.
+
+Top-origin notification requests remain available with unrelated frames on
+WebKitGTK 2.52+, where WebCore itself rejects foreign-frame requests. Earlier
+runtimes retain the conservative policy. Stored allow/deny decisions seed
+`initialize-notification-permissions` before a new WebProcess, so a site reads
+the correct grant from `Notification.permission` before proactively requesting
+it. Legacy hashed groups are retained and acquire their origin when known.
+Changing a notification decision through `sitePermissions` relaunches the affected
+WebProcess before reloading; a document reload alone retains the stale permission
+cache. This may also reload views sharing that process/profile. Media revocation
+stops capture and reloads as before.
 
 Without WebKitGTK 4.1 development files (GTK 3, >=2.40), Linux builds an
 unavailable adapter so applications with another browser engine remain
