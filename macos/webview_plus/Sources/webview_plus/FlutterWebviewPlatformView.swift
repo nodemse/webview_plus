@@ -1012,13 +1012,17 @@ class WebviewPlusPlatformView: WKWebView {
             result(nil)
 
         case "goBack":
-            isNavigatingInternally = true
-            goBack()
+            if canGoBack {
+                isNavigatingInternally = true
+                goBack()
+            }
             result(nil)
 
         case "goForward":
-            isNavigatingInternally = true
-            goForward()
+            if canGoForward {
+                isNavigatingInternally = true
+                goForward()
+            }
             result(nil)
 
         case "canGoBack":
