@@ -16,6 +16,7 @@ import 'webview_plus_windows_notification.dart';
 import 'webview_plus_web.dart' if (dart.library.io) 'webview_plus_web_stub.dart' as web_impl;
 
 part 'webview_plus_windows_view.dart';
+part 'webview_plus_macos_view.dart';
 
 const String _kViewType = 'plugins.noam.me/webview_plus';
 
@@ -23,8 +24,8 @@ const int _kPrimaryMouseButton = 1;
 const int _kSecondaryMouseButton = 2;
 const int _kTertiaryMouseButton = 4;
 
-/// Decides a site's Windows notification permission. Return `null` to leave
-/// the decision to WebView2.
+/// Decides a site's notification permission. Return `null` to leave
+/// the decision to the browser or keep it undecided.
 typedef WebviewNotificationPermissionCallback =
     FutureOr<bool?> Function(Uri origin);
 
@@ -36,6 +37,7 @@ class WebviewWidget extends StatefulWidget {
     this.layoutDirection,
     this.webViewEnvironment,
     this.windowsView,
+    this.macOSView,
     this.initialUrl,
     this.initialAsset,
     this.initialFile,
@@ -59,6 +61,7 @@ class WebviewWidget extends StatefulWidget {
     this.onPageCommitVisible,
     this.onProgressChanged,
     this.onWindowsNotificationReceived,
+    this.onMacOSNotificationReceived,
     this.onNotificationPermissionRequested,
     this.filterQuality = FilterQuality.none,
     this.contextMenuItems = const <ContextMenuItem>[],
@@ -92,6 +95,10 @@ class WebviewWidget extends StatefulWidget {
   /// creation settings are used on the first attachment. Use a new widget key
   /// when switching the handle. With no handle, the widget owns its browser.
   final WebviewPlusWindowsView? windowsView;
+
+  /// Optionally reuses a host-owned native browser on macOS. Use a new widget
+  /// key when changing handles and attach a handle to only one widget at a time.
+  final WebviewPlusMacOSView? macOSView;
   final String? initialUrl;
   final String? initialAsset;
   final String? initialFile;
@@ -149,9 +156,13 @@ class WebviewWidget extends StatefulWidget {
   /// WebView2 handles notifications by default. Set the callback when creating
   /// the widget to intercept notifications if the runtime supports the API.
   final WebviewWindowsNotificationCallback? onWindowsNotificationReceived;
-  /// Optional handler for Windows WebView2 notification permission requests.
-  /// Supply it when creating the widget. Returning `true` grants permission,
-  /// `false` denies it, and `null` preserves WebView2's default behavior.
+  /// Handles notifications displayed by a macOS WKWebView while attached.
+  /// For a retained browser, set its callback on [macOSView] to also receive
+  /// notifications before attachment and between viewports.
+  final WebviewMacOSNotificationCallback? onMacOSNotificationReceived;
+
+  /// Optional notification permission handler on Windows and macOS.
+  /// On macOS, supply a notification callback to enable the bridge.
   final WebviewNotificationPermissionCallback? onNotificationPermissionRequested;
 
   final WebviewControllerCallback? onWindowFocus;
@@ -224,6 +235,9 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
   Set<Factory<OneSequenceGestureRecognizer>> get _effectiveGestureRecognizers =>
       widget.gestureRecognizers ?? _kEagerGestureRecognizers;
 
+  WebviewPlusMacOSView? _attachedMacOSView;
+  WebviewBaseController? _macOSController;
+  Future<void>? _macOSCreation;
   int? _windowsViewId;
   WebviewBaseController? _windowsController;
   WebviewPlusWindowsView? _attachedWindowsView;
@@ -354,6 +368,11 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
     final controller = WebviewBaseController.init(
       id,
       onNavigationRequest: widget.onNavigationRequest,
+      onNotificationPermissionRequested: !kIsWeb && defaultTargetPlatform == TargetPlatform.macOS
+          ? (origin) => widget.onNotificationPermissionRequested?.call(origin)
+          : null,
+      onMacOSNotificationReceived:
+          widget.macOSView?.onNotificationReceived ?? widget.onMacOSNotificationReceived,
       onMessageReceived: widget.onMessageReceived,
       onLoadStart: widget.onLoadStart,
       onLoadStop: (c, uri) {
@@ -1329,6 +1348,8 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
       'initialSettings': widget.initialSettings.toMap(),
       'scrollbarTheme': _resolveDesktopScrollbarTheme(),
       'hasLoadResourceCallback': widget.onLoadResource != null,
+      if (defaultTargetPlatform == TargetPlatform.macOS)
+        'handlesMacOSNotifications': widget.onMacOSNotificationReceived != null,
       if (defaultTargetPlatform == TargetPlatform.android)
         'preloadKey': WebviewPlusPreloader.preloadKeyFor(
         initialUrl: widget.initialUrl,
@@ -1447,12 +1468,7 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
         break;
 
       case TargetPlatform.macOS:
-        platformWidget = AppKitView(
-          viewType: _kViewType,
-          onPlatformViewCreated: _onPlatformViewCreated,
-          creationParams: creationParams,
-          creationParamsCodec: const StandardMessageCodec(),
-        );
+        platformWidget = _buildMacOSWebView(creationParams);
         break;
 
       case TargetPlatform.windows:
@@ -1503,6 +1519,44 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
     );
   }
 
+  Widget _buildMacOSWebView(Map<String, Object?> options) {
+    final view = widget.macOSView;
+    if (view == null) {
+      return AppKitView(
+        viewType: _kViewType,
+        onPlatformViewCreated: _onPlatformViewCreated,
+        creationParams: options,
+        creationParamsCodec: const StandardMessageCodec(),
+      );
+    }
+    _attachedMacOSView = view;
+    _macOSCreation ??= view._attach(this, options, () {
+      _macOSController = _makeController(
+        view._id,
+        contextMenuItems: widget.contextMenuItems,
+      );
+    });
+    return FutureBuilder<void>(
+      future: _macOSCreation,
+      builder: (context, snapshot) {
+        if (snapshot.hasError) return ErrorWidget(snapshot.error!);
+        if (snapshot.connectionState != ConnectionState.done) {
+          return const SizedBox.expand();
+        }
+        return AppKitView(
+          viewType: _kViewType,
+          creationParams: {'macOSSessionId': view._id},
+          creationParamsCodec: const StandardMessageCodec(),
+          onPlatformViewCreated: (_) {
+            if (mounted && identical(view._owner, this) && view._closing == null) {
+              _handleControllerCreated(_macOSController!);
+            }
+          },
+        );
+      },
+    );
+  }
+
   void _onPlatformViewCreated(int id) {
     final controller = _makeController(
       id,
@@ -1529,6 +1583,7 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
 
   @override
   void dispose() {
+    _attachedMacOSView?._detach(this);
     _stopListeningForWindowsNotificationPermissions();
     WidgetsBinding.instance.removeObserver(this);
     if (!kIsWeb && defaultTargetPlatform == TargetPlatform.linux) {

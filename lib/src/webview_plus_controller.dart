@@ -94,6 +94,15 @@ abstract class WebviewPlusController {
 /// Retourner `true` autorise la navigation, `false` la bloque.
 typedef NavigationRequestCallback = FutureOr<bool> Function(WebviewPlusController controller, Uri uri);
 
+/// Handles a macOS web notification. A null title asks the host to remove it.
+typedef WebviewMacOSNotificationCallback = FutureOr<bool> Function(
+  int id, {
+  required Uri origin,
+  required String? title,
+  required String? body,
+  required bool silent,
+});
+
 /// Callback appelé lorsque du JavaScript envoie un message via
 /// `WebviewPlusChannel.postMessage(...)`.
 typedef WebviewMessageCallback = void Function(WebviewPlusController controller, String message);
@@ -231,6 +240,8 @@ class WebviewBaseController implements WebviewPlusController {
   final MethodChannel _channel;
 
   NavigationRequestCallback? _onNavigationRequest;
+  FutureOr<bool?> Function(Uri)? _onNotificationPermissionRequested;
+  WebviewMacOSNotificationCallback? _onMacOSNotificationReceived;
   WebviewMessageCallback? _onMessageReceived;
   WebviewLoadCallback? _onLoadStart;
   WebviewLoadCallback? _onLoadStop;
@@ -258,6 +269,8 @@ class WebviewBaseController implements WebviewPlusController {
   static WebviewBaseController init(
     int viewId, {
     NavigationRequestCallback? onNavigationRequest,
+    FutureOr<bool?> Function(Uri)? onNotificationPermissionRequested,
+    WebviewMacOSNotificationCallback? onMacOSNotificationReceived,
     WebviewMessageCallback? onMessageReceived,
     WebviewLoadCallback? onLoadStart,
     WebviewLoadCallback? onLoadStop,
@@ -283,6 +296,8 @@ class WebviewBaseController implements WebviewPlusController {
     // d'une ancienne page partait vers la mauvaise Webview).
     final controller = WebviewBaseController._(channel)
       .._onNavigationRequest = onNavigationRequest
+      .._onNotificationPermissionRequested = onNotificationPermissionRequested
+      .._onMacOSNotificationReceived = onMacOSNotificationReceived
       .._onMessageReceived = onMessageReceived
       .._onLoadStart = onLoadStart
       .._onLoadStop = onLoadStop
@@ -351,6 +366,24 @@ class WebviewBaseController implements WebviewPlusController {
         final String message = call.arguments as String;
         _onMessageReceived?.call(this, message);
         return null;
+
+      case 'onNotificationPermissionRequested':
+        final origin = Uri.tryParse(call.arguments as String);
+        if (origin == null || origin.host.isEmpty ||
+            (origin.scheme != 'https' && origin.scheme != 'http')) return null;
+        return await _onNotificationPermissionRequested?.call(origin);
+
+      case 'onNotification':
+        final arguments = call.arguments as Map;
+        final origin = Uri.parse(arguments['origin'] as String);
+        return await _onMacOSNotificationReceived?.call(
+              arguments['id'] as int,
+              origin: origin,
+              title: arguments['title'] as String?,
+              body: arguments['body'] as String?,
+              silent: arguments['silent'] == true,
+            ) ??
+            false;
 
       case 'onLoadStart':
         final String url = call.arguments as String;
@@ -528,6 +561,10 @@ class WebviewBaseController implements WebviewPlusController {
   Future<dynamic> evaluateJavascript(String code) {
     return _channel.invokeMethod<dynamic>('evaluateJavascript', {'code': code});
   }
+
+  /// Dispatches a native notification click to its original WKWebView document.
+  Future<void> dispatchMacOSNotificationClick(int id) =>
+      _channel.invokeMethod<void>('dispatchNotificationClick', id);
 
   @override
   Future<String?> getHtml() {

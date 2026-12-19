@@ -29,6 +29,17 @@ public class WebviewPlusPlugin: NSObject, FlutterPlugin {
       case "warmUp":
         WebviewPlusPlugin.warmUpWebKit()
         result(nil)
+      case "startMacOSSession":
+        guard let parameters = call.arguments as? [String: Any?],
+              let id = parameters["macOSSessionId"] as? NSNumber, id.int64Value < 0 else {
+          result(FlutterError(code: "INVALID_ARGUMENT", message: "Missing macOS browser session ID.", details: nil))
+          return
+        }
+        factory.startSession(id.int64Value, parameters: parameters)
+        result(nil)
+      case "closeMacOSSession":
+        if let id = call.arguments as? NSNumber { factory.closeSession(id.int64Value) }
+        result(nil)
       case "setWebContentsDebuggingEnabled":
         let args = call.arguments as? [String: Any]
         let enabled = (args?["enabled"] as? Bool) ?? true
