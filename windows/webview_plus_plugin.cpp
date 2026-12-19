@@ -1208,6 +1208,9 @@ void WebViewPlusInstance::InitializeWebView2() {
                           COREWEBVIEW2_WEB_ERROR_STATUS status =
                               COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
                           args->get_WebErrorStatus(&status);
+                          if (status == COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED) {
+                            return S_OK;
+                          }
 
                           EncodableMap error_map;
                           error_map[EncodableValue("url")] = EncodableValue(url);
@@ -1225,6 +1228,24 @@ void WebViewPlusInstance::InitializeWebView2() {
                       })
                       .Get(),
                   &token);
+
+              webview_->add_ContentLoading(
+                  Microsoft::WRL::Callback<ICoreWebView2ContentLoadingEventHandler>(
+                      [this](ICoreWebView2* sender,
+                             ICoreWebView2ContentLoadingEventArgs* args) {
+                        BOOL is_error_page = TRUE;
+                        if (FAILED(args->get_IsErrorPage(&is_error_page)) ||
+                            is_error_page) return S_OK;
+
+                        LPWSTR uri = nullptr;
+                        sender->get_Source(&uri);
+                        const std::string url = WideToUtf8(uri);
+                        CoTaskMemFree(uri);
+                        channel_->InvokeMethod(
+                            "onContentLoading",
+                            std::make_unique<EncodableValue>(url));
+                        return S_OK;
+                      }).Get(), &token);
 
               Microsoft::WRL::ComPtr<ICoreWebView2_2> webview2;
               if (SUCCEEDED(webview_.As(&webview2)) && webview2) {
@@ -3002,7 +3023,14 @@ void WebViewPlusPluginCApi::RegisterWithRegistrar(
         std::shared_ptr<MethodResult<EncodableValue>> shared_result(
             result.release());
 
-        if (method == "prewarm" || method == "warmUp") {
+        if (method == "isRuntimeAvailable") {
+          LPWSTR version = nullptr;
+          const HRESULT hr =
+              GetAvailableCoreWebView2BrowserVersionString(nullptr, &version);
+          const bool available = SUCCEEDED(hr) && version && *version;
+          CoTaskMemFree(version);
+          shared_result->Success(EncodableValue(available));
+        } else if (method == "prewarm" || method == "warmUp") {
           // Préchauffe l'environnement WebView2 du dossier de données voulu
           // + un contrôleur de réserve (processus de rendu démarré). Voir
           // `WebViewEnvironment.create` / `WebviewPlusPreloader.warmUp`.

@@ -304,6 +304,14 @@ widget and call `await view.close()` when you no longer need the browser.
 Without a supplied handle, the widget owns the browser and releases it on
 disposal as usual.
 
+### Checking WebView2 startup on Windows
+
+Use `await WebViewEnvironment.isWindowsRuntimeAvailable()` to check for an
+installed runtime before opening a widget. Use `WebviewWidget.onCreationError`
+to display an initialization failure. Once the browser exists, `onContentLoading`
+reports when WebView2 begins loading the committed document. Navigation failures
+continue to use `onLoadError`, except for WebView2's `OperationCanceled` status.
+
 ## ⚙️ Configuration Options (`WebviewSettings`)
 
 Pass a custom `WebviewSettings` configuration object to fully customize behavior per-platform:
