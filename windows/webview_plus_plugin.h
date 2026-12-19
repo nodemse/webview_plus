@@ -140,7 +140,7 @@ class WebViewPlusInstance {
   // `onLoadResource` : actif seulement si Dart a fourni le callback.
   void SetInterceptResources(bool enabled) { intercept_resources_ = enabled; }
   void SetInterceptNavigation(bool enabled) { intercept_navigation_ = enabled; }
-  void SetHandleNotifications(bool enabled) { handle_notifications_ = enabled; }
+  void SetHandleNotifications(bool enabled);
   void SetHandleNotificationPermission(bool enabled) {
     handle_notification_permission_ = enabled;
   }
@@ -194,6 +194,9 @@ class WebViewPlusInstance {
   int64_t texture_id_ = -1;
 
   std::string initial_url_;
+  bool capture_initial_navigation_ = false;
+  std::optional<UINT64> initial_navigation_id_;
+  std::optional<bool> initial_navigation_failed_;
   std::string initial_asset_;
   std::string initial_file_;
   std::string user_data_folder_;
@@ -219,6 +222,8 @@ class WebViewPlusInstance {
   bool disable_printing_ = false;
   bool intercept_resources_ = false;
   bool handle_notifications_ = false;
+  bool visible_ = true;
+  BOOL script_dialogs_enabled_ = TRUE;
   struct ActiveNotification {
     Microsoft::WRL::ComPtr<ICoreWebView2Notification> notification;
     EventRegistrationToken close_token{};

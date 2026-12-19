@@ -11,6 +11,144 @@ void main() {
   final windows = TargetPlatformVariant({TargetPlatform.windows});
 
   testWidgets(
+    'a background browser receives notifications before and after a widget',
+    (tester) async {
+      final messenger = tester.binding.defaultBinaryMessenger;
+      final calls = <MethodCall>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call);
+        return call.method == 'create' ? {'textureId': 4} : null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+      final received = <WebviewWindowsNotification>[];
+      final view = WebviewPlusWindowsView(
+        onWindowsNotificationReceived: (notification) {
+          received.add(notification);
+          return true;
+        },
+      );
+      final starting = view.startInBackground(
+        initialUrl: 'https://example.test/background',
+      );
+      await tester.pump();
+      await starting;
+      final creation = calls.single;
+      expect(creation.method, 'create');
+      expect(
+        creation.arguments['initialUrl'],
+        'https://example.test/background',
+      );
+      expect(creation.arguments['startsHidden'], isTrue);
+      expect(creation.arguments['hasWindowsNotificationCallback'], isTrue);
+
+      final notifications = MethodChannel(
+        'webview_plus_${creation.arguments['viewId']}/notifications',
+      );
+      const codec = StandardMethodCodec();
+      Future<void> post(int id) async {
+        final response = await messenger.handlePlatformMessage(
+          notifications.name,
+          codec.encodeMethodCall(
+            MethodCall('notificationReceived', {
+              'id': id,
+              'origin': 'https://example.test',
+              'title': 'Background notification $id',
+              'body': '',
+              'tag': '',
+              'iconUri': '',
+              'bodyImageUri': '',
+              'isSilent': true,
+              'requiresInteraction': false,
+              'shouldRenotify': false,
+            }),
+          ),
+          (_) {},
+        );
+        expect(codec.decodeEnvelope(response!), isTrue);
+      }
+
+      await post(1);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: WebviewWidget(
+            windowsView: view,
+            onWindowsNotificationReceived: (_) =>
+                fail('The browser owns notifications'),
+            onNotificationPermissionRequested: (_) => true,
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(tester.widget<Texture>(find.byType(Texture)).textureId, 4);
+      expect(
+        calls.singleWhere((call) => call.method == 'resume').arguments,
+        containsPair('hasNotificationPermissionCallback', true),
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      await post(2);
+      expect(received.map((notification) => notification.title), [
+        'Background notification 1',
+        'Background notification 2',
+      ]);
+
+      final decisions = <MethodCall>[];
+      messenger.setMockMethodCallHandler(notifications, (call) async {
+        decisions.add(call);
+        return null;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(notifications, null),
+      );
+      await received.first.reportClicked();
+      expect(decisions.single.arguments, {'id': 1, 'clicked': true});
+      await view.close();
+      await Future.wait(received.map((notification) => notification.closed));
+      expect(
+        calls.map((call) => call.method).where((method) => method != 'setSize'),
+        ['create', 'resume', 'park', 'dispose'],
+      );
+    },
+    variant: windows,
+  );
+
+  testWidgets(
+    'a background load result is available before a widget is attached',
+    (tester) async {
+      final messenger = tester.binding.defaultBinaryMessenger;
+      final view = WebviewPlusWindowsView();
+      bool? failed;
+      late MethodChannel navigation;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method != 'create') return null;
+        navigation = MethodChannel('webview_plus_${call.arguments['viewId']}');
+        messenger.setMockMethodCallHandler(navigation, (call) async {
+          return call.method == 'getInitialNavigationFailed' ? failed : null;
+        });
+        return {'textureId': 4};
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      expect(await view.getInitialNavigationFailed(), isNull);
+      await view.startInBackground(initialUrl: 'https://example.test/');
+      addTearDown(() => messenger.setMockMethodCallHandler(navigation, null));
+      expect(await view.getInitialNavigationFailed(), isNull);
+      failed = true;
+      expect(await view.getInitialNavigationFailed(), isTrue);
+      await tester.pumpWidget(
+        MaterialApp(home: WebviewWidget(windowsView: view)),
+      );
+      await tester.pump();
+      expect(find.byType(Texture), findsOneWidget);
+      expect(await view.getInitialNavigationFailed(), isTrue);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await view.close();
+      expect(await view.getInitialNavigationFailed(), isNull);
+    },
+    variant: windows,
+  );
+
+  testWidgets(
     'a supplied browser keeps its texture across widget attachments',
     (tester) async {
       final messenger = tester.binding.defaultBinaryMessenger;

@@ -312,6 +312,31 @@ to display an initialization failure. Once the browser exists, `onContentLoading
 reports when WebView2 begins loading the committed document. Navigation failures
 continue to use `onLoadError`, except for WebView2's `OperationCanceled` status.
 
+### Starting a Windows web view in the background
+
+Once the Flutter engine is initialized, create a browser handle with a
+notification callback and start the page before showing its widget:
+
+```dart
+final view = WebviewPlusWindowsView(
+  onWindowsNotificationReceived: showNotification,
+);
+await view.startInBackground(initialUrl: 'https://example.com');
+
+// Later, in the screen that displays this page:
+final widget = WebviewWidget(windowsView: view);
+```
+
+The callback on the handle takes precedence over a widget callback and stays
+active until `view.close()`. This lets the host report clicks and dismissals
+even between attachments. The first startup supplies the URL and profile
+settings. Showing the widget reuses the loaded page and its history.
+
+While hidden, the browser suppresses script dialogs, popup windows and external
+protocol launches. Saved permissions still apply. Current WebView2 runtimes
+deny new permission requests for that request only, so the site can request
+permission again when shown.
+
 ## ⚙️ Configuration Options (`WebviewSettings`)
 
 Pass a custom `WebviewSettings` configuration object to fully customize behavior per-platform:

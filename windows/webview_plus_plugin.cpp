@@ -740,7 +740,13 @@ WebViewPlusInstance::WebViewPlusInstance(
         const std::string& method = call.method_name();
         const auto* args = std::get_if<EncodableMap>(call.arguments());
 
-        if (method == "loadUrl" && args) {
+        if (method == "getInitialNavigationFailed") {
+          if (initial_navigation_failed_.has_value()) {
+            result->Success(EncodableValue(initial_navigation_failed_.value()));
+          } else {
+            result->Success();
+          }
+        } else if (method == "loadUrl" && args) {
           auto it = args->find(EncodableValue("url"));
           if (it != args->end()) {
             LoadUrl(Utf8ToWide(std::get<std::string>(it->second)));
@@ -934,7 +940,7 @@ bool WebViewPlusInstance::CreateCompositionSurface() {
   }
 
   composition_controller_->put_RootVisualTarget(webview_visual_target.Get());
-  controller_->put_IsVisible(TRUE);
+  controller_->put_IsVisible(visible_ ? TRUE : FALSE);
   return true;
 }
 
@@ -1129,6 +1135,29 @@ void WebViewPlusInstance::InitializeWebView2() {
               SetupResourceInterception();
               SetupNotifications();
               SetupNotificationPermission();
+              Microsoft::WRL::ComPtr<ICoreWebView2Settings> settings;
+              if (SUCCEEDED(webview_->get_Settings(&settings))) {
+                settings->get_AreDefaultScriptDialogsEnabled(&script_dialogs_enabled_);
+              }
+              SetVisible(visible_);
+
+              EventRegistrationToken popup_token;
+              webview_->add_NewWindowRequested(
+                  Microsoft::WRL::Callback<ICoreWebView2NewWindowRequestedEventHandler>(
+                      [this](ICoreWebView2*, ICoreWebView2NewWindowRequestedEventArgs* args) {
+                        if (!visible_) args->put_Handled(TRUE);
+                        return S_OK;
+                      }).Get(), &popup_token);
+              Microsoft::WRL::ComPtr<ICoreWebView2_18> external_navigation;
+              if (SUCCEEDED(webview_.As(&external_navigation))) {
+                EventRegistrationToken external_token;
+                external_navigation->add_LaunchingExternalUriScheme(
+                    Microsoft::WRL::Callback<ICoreWebView2LaunchingExternalUriSchemeEventHandler>(
+                        [this](ICoreWebView2*, ICoreWebView2LaunchingExternalUriSchemeEventArgs* args) {
+                          if (!visible_) args->put_Cancel(TRUE);
+                          return S_OK;
+                        }).Get(), &external_token);
+              }
 
               EventRegistrationToken token;
               webview_->add_WebMessageReceived(
@@ -1156,9 +1185,28 @@ void WebViewPlusInstance::InitializeWebView2() {
                         std::string url = WideToUtf8(uri);
                         if (uri) CoTaskMemFree(uri);
 
-                        if (!intercept_navigation_ || is_navigating_internally_) {
+                        UINT64 navigation_id = 0;
+                        const bool has_navigation_id =
+                            SUCCEEDED(args->get_NavigationId(&navigation_id));
+                        if (capture_initial_navigation_ && has_navigation_id &&
+                            !url.empty() &&
+                            (url != "about:blank" || url == initial_url_)) {
+                          initial_navigation_id_ = navigation_id;
+                          capture_initial_navigation_ = false;
+                        } else if (has_navigation_id &&
+                                   initial_navigation_id_.has_value() &&
+                                   initial_navigation_id_.value() != navigation_id) {
+                          // Never replay a load that a newer navigation replaced.
+                          initial_navigation_id_.reset();
+                          initial_navigation_failed_ = false;
+                        }
+
+                        // Preserve the redirect chain of a background load
+                        // started before a widget could supply a policy callback.
+                        if (is_navigating_internally_ ||
+                            (has_navigation_id &&
+                             initial_navigation_id_ == navigation_id)) {
                           is_navigating_internally_ = false;
-                          // Keep the original request, including its method and body.
                           channel_->InvokeMethod(
                               "onLoadStart",
                               std::make_unique<EncodableValue>(url));
@@ -1194,6 +1242,18 @@ void WebViewPlusInstance::InitializeWebView2() {
                           -> HRESULT {
                         BOOL success = TRUE;
                         args->get_IsSuccess(&success);
+                        COREWEBVIEW2_WEB_ERROR_STATUS status =
+                            COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
+                        if (!success) args->get_WebErrorStatus(&status);
+                        UINT64 navigation_id = 0;
+                        if (initial_navigation_id_.has_value() &&
+                            SUCCEEDED(args->get_NavigationId(&navigation_id)) &&
+                            navigation_id == initial_navigation_id_.value()) {
+                          initial_navigation_failed_ =
+                              !success && status !=
+                                  COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED;
+                          initial_navigation_id_.reset();
+                        }
 
                         LPWSTR uri = nullptr;
                         if (webview_) webview_->get_Source(&uri);
@@ -1205,13 +1265,6 @@ void WebViewPlusInstance::InitializeWebView2() {
                               "onLoadStop",
                               std::make_unique<EncodableValue>(url));
                         } else {
-                          COREWEBVIEW2_WEB_ERROR_STATUS status =
-                              COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
-                          args->get_WebErrorStatus(&status);
-                          if (status == COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED) {
-                            return S_OK;
-                          }
-
                           EncodableMap error_map;
                           error_map[EncodableValue("url")] = EncodableValue(url);
                           error_map[EncodableValue("code")] =
@@ -1310,7 +1363,16 @@ void WebViewPlusInstance::InitializeWebView2() {
                 LoadFile(Utf8ToWide(initial_file_));
               } else if (!initial_url_.empty()) {
                 is_navigating_internally_ = true;
-                webview_->Navigate(Utf8ToWide(initial_url_).c_str());
+                capture_initial_navigation_ = !visible_;
+                const HRESULT navigation_result =
+                    webview_->Navigate(Utf8ToWide(initial_url_).c_str());
+                if (FAILED(navigation_result)) {
+                  is_navigating_internally_ = false;
+                  if (capture_initial_navigation_) {
+                    capture_initial_navigation_ = false;
+                    initial_navigation_failed_ = true;
+                  }
+                }
               } else if (!initial_data_.empty()) {
                 // ⚠️ WebView2 ne propose pas d'équivalent à
                 // `loadDataWithBaseURL`/`loadHTMLString(baseURL:)` : le
@@ -1365,8 +1427,13 @@ void WebViewPlusInstance::InitializeWebView2() {
       });
 }
 
+void WebViewPlusInstance::SetHandleNotifications(bool enabled) {
+  handle_notifications_ = enabled;
+  SetupNotifications();
+}
+
 void WebViewPlusInstance::SetupNotifications() {
-  if (!handle_notifications_) return;
+  if (!handle_notifications_ || !webview_ || notifications_channel_) return;
   Microsoft::WRL::ComPtr<ICoreWebView2_24> webview;
   if (FAILED(webview_.As(&webview))) return;
 
@@ -1402,6 +1469,7 @@ void WebViewPlusInstance::SetupNotifications() {
 
 HRESULT WebViewPlusInstance::ReceiveNotification(
     ICoreWebView2NotificationReceivedEventArgs* args) {
+  if (!handle_notifications_) return S_OK;
   Microsoft::WRL::ComPtr<ICoreWebView2Notification> notification;
   if (FAILED(args->get_Notification(&notification)) || !notification) return S_OK;
 
@@ -1509,7 +1577,6 @@ void WebViewPlusInstance::RemoveNotification(int64_t id) {
 }
 
 void WebViewPlusInstance::SetupNotificationPermission() {
-  if (!handle_notification_permission_) return;
   permission_channel_ =
       std::make_unique<flutter::MethodChannel<EncodableValue>>(
           registrar_->messenger(),
@@ -1522,8 +1589,20 @@ void WebViewPlusInstance::SetupNotificationPermission() {
           [this, alive = alive_](ICoreWebView2*,
               ICoreWebView2PermissionRequestedEventArgs* args) -> HRESULT {
             if (!*alive) return S_OK;
+            if (!visible_) {
+              COREWEBVIEW2_PERMISSION_STATE state;
+              Microsoft::WRL::ComPtr<ICoreWebView2PermissionRequestedEventArgs3> transient;
+              if (SUCCEEDED(args->get_State(&state)) &&
+                  state == COREWEBVIEW2_PERMISSION_STATE_DEFAULT &&
+                  SUCCEEDED(args->QueryInterface(IID_PPV_ARGS(&transient))) &&
+                  SUCCEEDED(transient->put_SavesInProfile(FALSE))) {
+                args->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY);
+              }
+              return S_OK;
+            }
             COREWEBVIEW2_PERMISSION_KIND kind;
-            if (FAILED(args->get_PermissionKind(&kind)) ||
+            if (!handle_notification_permission_ ||
+                FAILED(args->get_PermissionKind(&kind)) ||
                 kind != COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS) {
               return S_OK;
             }
@@ -2612,7 +2691,13 @@ void WebViewPlusInstance::NotifyTextureSize(size_t width, size_t height) {
 }
 
 void WebViewPlusInstance::SetVisible(bool visible) {
+  visible_ = visible;
   if (controller_) controller_->put_IsVisible(visible ? TRUE : FALSE);
+  Microsoft::WRL::ComPtr<ICoreWebView2Settings> settings;
+  if (webview_ && SUCCEEDED(webview_->get_Settings(&settings))) {
+    settings->put_AreDefaultScriptDialogsEnabled(
+        visible ? script_dialogs_enabled_ : FALSE);
+  }
   if (visible || !message_hwnd_) return;
   const HWND focused = GetFocus();
   if (focused && (focused == message_hwnd_ || IsChild(message_hwnd_, focused))) {
@@ -2883,6 +2968,7 @@ void WebViewPlusPluginCApi::RegisterWithRegistrar(
               GetBoolOr(*args, "hasWindowsNotificationCallback", false));
           instance->SetHandleNotificationPermission(
               GetBoolOr(*args, "hasNotificationPermissionCallback", false));
+          instance->SetVisible(!GetBoolOr(*args, "startsHidden", false));
 
           auto menu_it = args->find(EncodableValue(std::string("contextMenuItems")));
           if (menu_it != args->end()) {
@@ -2965,6 +3051,12 @@ void WebViewPlusPluginCApi::RegisterWithRegistrar(
           auto it = g_instances.find(view_id);
           if (it != g_instances.end()) {
             const bool attached = method == "resume";
+            if (attached) {
+              it->second->SetHandleNotifications(
+                  GetBoolOr(*args, "hasWindowsNotificationCallback", false));
+              it->second->SetHandleNotificationPermission(
+                  GetBoolOr(*args, "hasNotificationPermissionCallback", false));
+            }
             it->second->SetInterceptNavigation(
                 attached && GetBoolOr(*args, "hasNavigationRequestCallback", false));
             it->second->SetVisible(attached);
@@ -3109,4 +3201,4 @@ WebViewPlusPluginCApi::WebViewPlusPluginCApi(
 
 WebViewPlusPluginCApi::~WebViewPlusPluginCApi() {}
 
-}  // namespace webview_plus
+}  // namespace webview_plus
