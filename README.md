@@ -560,3 +560,14 @@ main-frame `new Notification(...)` on secure origins. The host chooses how to re
 its window. macOS 14+ allows an explicit profile via `WebviewSettings.macOSDataStoreIdentifier` and
 supports running WebKit tasks when the Flutter window is out of view. A site may still defer work
 until its window becomes visible.
+
+### Camera and microphone permission on macOS
+
+On macOS 12+, `WebviewWidget.onMacOSMediaPermissionRequested` lets the host decide whether a
+secure main-frame origin may request the camera, microphone, or both. Return `true` after
+the user approves, `false` on refusal, or `null` to use WebKit's prompt. The host still needs
+the applicable usage descriptions, sandbox entitlements and macOS device authorization.
+
+Set `WebviewSettings(macOSRememberMediaPermissions: true)` to retain explicit approvals per
+origin and persistent data store. Call `WebviewBaseController.clearMacOSMediaPermissions()`
+to discard the choices for that store so future requests go through permission handling again.

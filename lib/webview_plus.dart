@@ -22,4 +22,6 @@ export 'src/webview_plus_controller.dart'
         WebviewLoadResourceCallback,
         WebviewLoadErrorCallback,
         WebviewProgressCallback,
-        WebviewMacOSNotificationCallback;
+        WebviewMacOSNotificationCallback,
+        WebviewMacOSMediaDevice,
+        WebviewMacOSMediaPermissionCallback;

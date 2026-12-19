@@ -100,6 +100,7 @@ class WebviewSettings {
     this.userAgent,
     this.isInspectable = false,
     this.macOSDataStoreIdentifier,
+    this.macOSRememberMediaPermissions = false,
     this.disableContextMenu = false,
     this.disableLongPressContextMenuOnLinks = false,
     this.selectionTextColor,
@@ -199,6 +200,9 @@ class WebviewSettings {
   /// value across launches to reuse cookies, site data and notification choices.
   /// A requested store is isolated and nonpersistent on older macOS versions.
   final String? macOSDataStoreIdentifier;
+  /// Remembers explicit camera and microphone approvals from the host callback
+  /// for this origin and persistent WKWebView data store on macOS.
+  final bool macOSRememberMediaPermissions;
 
   /// Désactive entièrement le menu contextuel natif (sélection de texte,
   /// copier/coller, "ouvrir l'image", etc.) déclenché par un appui long.
@@ -456,6 +460,7 @@ class WebviewSettings {
         'isInspectable': isInspectable,
         if (macOSDataStoreIdentifier != null)
           'macOSDataStoreIdentifier': macOSDataStoreIdentifier,
+        if (macOSRememberMediaPermissions) 'macOSRememberMediaPermissions': true,
         'disableContextMenu': disableContextMenu,
         'disableLongPressContextMenuOnLinks': disableLongPressContextMenuOnLinks,
         'selectionTextColor': selectionTextColor?.toARGB32(),

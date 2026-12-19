@@ -103,6 +103,16 @@ typedef WebviewMacOSNotificationCallback = FutureOr<bool> Function(
   required bool silent,
 });
 
+/// A microphone or camera requested by a macOS web page.
+enum WebviewMacOSMediaDevice { microphone, camera }
+
+/// A macOS site's media request. True approves, false denies, and null
+/// leaves the request to WebKit. macOS still controls device authorization.
+typedef WebviewMacOSMediaPermissionCallback = FutureOr<bool?> Function(
+  Uri origin,
+  Set<WebviewMacOSMediaDevice> devices,
+);
+
 /// Callback appelé lorsque du JavaScript envoie un message via
 /// `WebviewPlusChannel.postMessage(...)`.
 typedef WebviewMessageCallback = void Function(WebviewPlusController controller, String message);
@@ -242,6 +252,7 @@ class WebviewBaseController implements WebviewPlusController {
   NavigationRequestCallback? _onNavigationRequest;
   FutureOr<bool?> Function(Uri)? _onNotificationPermissionRequested;
   WebviewMacOSNotificationCallback? _onMacOSNotificationReceived;
+  WebviewMacOSMediaPermissionCallback? _onMacOSMediaPermissionRequested;
   WebviewMessageCallback? _onMessageReceived;
   WebviewLoadCallback? _onLoadStart;
   WebviewLoadCallback? _onLoadStop;
@@ -271,6 +282,7 @@ class WebviewBaseController implements WebviewPlusController {
     NavigationRequestCallback? onNavigationRequest,
     FutureOr<bool?> Function(Uri)? onNotificationPermissionRequested,
     WebviewMacOSNotificationCallback? onMacOSNotificationReceived,
+    WebviewMacOSMediaPermissionCallback? onMacOSMediaPermissionRequested,
     WebviewMessageCallback? onMessageReceived,
     WebviewLoadCallback? onLoadStart,
     WebviewLoadCallback? onLoadStop,
@@ -298,6 +310,7 @@ class WebviewBaseController implements WebviewPlusController {
       .._onNavigationRequest = onNavigationRequest
       .._onNotificationPermissionRequested = onNotificationPermissionRequested
       .._onMacOSNotificationReceived = onMacOSNotificationReceived
+      .._onMacOSMediaPermissionRequested = onMacOSMediaPermissionRequested
       .._onMessageReceived = onMessageReceived
       .._onLoadStart = onLoadStart
       .._onLoadStop = onLoadStop
@@ -384,6 +397,24 @@ class WebviewBaseController implements WebviewPlusController {
               silent: arguments['silent'] == true,
             ) ??
             false;
+      case 'onMacOSMediaPermissionRequested':
+        if (call.arguments case {
+          'origin': final String address,
+          'resources': final List resources,
+        }) {
+          final origin = Uri.tryParse(address);
+          final devices = {
+            for (final device in WebviewMacOSMediaDevice.values)
+              if (resources.contains(device.name)) device,
+          };
+          if (origin != null &&
+              origin.hasAuthority &&
+              devices.isNotEmpty &&
+              devices.length == resources.length) {
+            return await _onMacOSMediaPermissionRequested?.call(origin, devices);
+          }
+        }
+        return null;
 
       case 'onLoadStart':
         final String url = call.arguments as String;
@@ -565,6 +596,12 @@ class WebviewBaseController implements WebviewPlusController {
   /// Dispatches a native notification click to its original WKWebView document.
   Future<void> dispatchMacOSNotificationClick(int id) =>
       _channel.invokeMethod<void>('dispatchNotificationClick', id);
+
+  /// Removes the remembered macOS camera and microphone decisions for this
+  /// web view's data store. Existing streams and macOS Privacy settings are
+  /// controlled by the system.
+  Future<void> clearMacOSMediaPermissions() =>
+      _channel.invokeMethod<void>('clearMacOSMediaPermissions');
 
   @override
   Future<String?> getHtml() {

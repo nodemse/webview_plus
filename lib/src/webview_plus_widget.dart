@@ -63,6 +63,7 @@ class WebviewWidget extends StatefulWidget {
     this.onWindowsNotificationReceived,
     this.onMacOSNotificationReceived,
     this.onNotificationPermissionRequested,
+    this.onMacOSMediaPermissionRequested,
     this.filterQuality = FilterQuality.none,
     this.contextMenuItems = const <ContextMenuItem>[],
   }) : assert(
@@ -164,6 +165,9 @@ class WebviewWidget extends StatefulWidget {
   /// Optional notification permission handler on Windows and macOS.
   /// On macOS, supply a notification callback to enable the bridge.
   final WebviewNotificationPermissionCallback? onNotificationPermissionRequested;
+
+  /// Optionally handles camera and microphone requests from the main frame on macOS 12+.
+  final WebviewMacOSMediaPermissionCallback? onMacOSMediaPermissionRequested;
 
   final WebviewControllerCallback? onWindowFocus;
   final WebviewControllerCallback? onWindowBlur;
@@ -373,6 +377,9 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
           : null,
       onMacOSNotificationReceived:
           widget.macOSView?.onNotificationReceived ?? widget.onMacOSNotificationReceived,
+      onMacOSMediaPermissionRequested: !kIsWeb && defaultTargetPlatform == TargetPlatform.macOS
+          ? (origin, devices) => widget.onMacOSMediaPermissionRequested?.call(origin, devices)
+          : null,
       onMessageReceived: widget.onMessageReceived,
       onLoadStart: widget.onLoadStart,
       onLoadStop: (c, uri) {
@@ -1351,6 +1358,7 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
       'hasLoadResourceCallback': widget.onLoadResource != null,
       if (defaultTargetPlatform == TargetPlatform.macOS)
         'handlesMacOSNotifications': widget.onMacOSNotificationReceived != null,
+        'handlesMacOSMediaPermission': widget.onMacOSMediaPermissionRequested != null,
       if (defaultTargetPlatform == TargetPlatform.android)
         'preloadKey': WebviewPlusPreloader.preloadKeyFor(
         initialUrl: widget.initialUrl,

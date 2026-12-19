@@ -1,4 +1,5 @@
 import Cocoa
+import AVFoundation
 import FlutterMacOS
 import WebKit
 
@@ -27,6 +28,19 @@ class WebviewPlusPlatformView: WKWebView {
     private var hasInteractiveViewport: Bool { viewId >= 0 || hasSessionViewport }
     override var acceptsFirstResponder: Bool {
         hasInteractiveViewport && super.acceptsFirstResponder
+    }
+
+    private var handlesMediaPermission = false
+    private var rememberMediaPermissions = false
+    private var mediaPermissionRequestPending = false
+
+    private var mediaPermissionPrefix: String? {
+        let store = configuration.websiteDataStore
+        guard store.isPersistent else { return nil }
+        if #available(macOS 14.0, *), let id = store.identifier {
+            return "webviewPlus.media.\(id.uuidString.lowercased())."
+        }
+        return "webviewPlus.media.default."
     }
 
     // -- Registre global des instances vivantes ------------------------------
@@ -181,6 +195,9 @@ class WebviewPlusPlatformView: WKWebView {
         }
 
         super.init(frame: CGRect(x: 0, y: 0, width: 100, height: 100), configuration: configuration)
+
+        handlesMediaPermission = creationParams?["handlesMacOSMediaPermission"] as? Bool == true
+        rememberMediaPermissions = settings?["macOSRememberMediaPermissions"] as? Bool == true
 
         Self.liveInstances.add(self)
 
@@ -1056,6 +1073,15 @@ class WebviewPlusPlatformView: WKWebView {
             }
             result(nil)
 
+        case "clearMacOSMediaPermissions":
+            if let prefix = mediaPermissionPrefix {
+                let preferences = UserDefaults.standard
+                for key in preferences.dictionaryRepresentation().keys where key.hasPrefix(prefix) {
+                    preferences.removeObject(forKey: key)
+                }
+            }
+            result(nil)
+
         case "requestFocus":
             // La Webview devient first responder : le clavier lui arrive.
             if hasInteractiveViewport { window?.makeFirstResponder(self) }
@@ -1202,6 +1228,7 @@ extension WebviewPlusPlatformView: WKNavigationDelegate {
 // MARK: - WKUIDelegate
 
 extension WebviewPlusPlatformView: WKUIDelegate {
+
     @available(macOS 12.0, *)
     func webView(
         _ webView: WKWebView,
@@ -1210,7 +1237,107 @@ extension WebviewPlusPlatformView: WKUIDelegate {
         type: WKMediaCaptureType,
         decisionHandler: @escaping (WKPermissionDecision) -> Void
     ) {
-        decisionHandler(hasInteractiveViewport ? .prompt : .deny)
+        guard hasInteractiveViewport else { decisionHandler(.deny); return }
+        // A clipped or detached view must not present a prompt or start capture.
+        guard mediaViewportIsVisible else { decisionHandler(.deny); return }
+        guard handlesMediaPermission, frame.isMainFrame,
+              let address = mediaOrigin(from: frame.request.url),
+              address == mediaOrigin(from: url),
+              let request = URL(string: address),
+              request.scheme == origin.protocol,
+              request.host?.lowercased() == origin.host.lowercased(),
+              (request.port ?? (request.scheme == "https" ? 443 : 80)) ==
+                (origin.port > 0 ? origin.port : (origin.protocol == "https" ? 443 : 80)) else {
+            decisionHandler(.prompt)
+            return
+        }
+
+        let camera: (bit: Int, name: String, device: AVMediaType) = (2, "camera", .video)
+        let microphone: (bit: Int, name: String, device: AVMediaType) = (1, "microphone", .audio)
+        let resources: [(bit: Int, name: String, device: AVMediaType)]
+        switch type {
+        case .camera: resources = [camera]
+        case .microphone: resources = [microphone]
+        case .cameraAndMicrophone: resources = [microphone, camera]
+        @unknown default:
+            decisionHandler(.deny)
+            return
+        }
+
+        let key = rememberMediaPermissions ? mediaPermissionPrefix.map { $0 + address } : nil
+        let saved = key.map { UserDefaults.standard.integer(forKey: $0) } ?? 0
+        let missing = resources.filter { saved & $0.bit == 0 }
+        let isCurrent = { [weak self] in
+            self?.mediaViewportIsVisible == true && self?.mediaOrigin(from: self?.url) == address
+        }
+        let authorizeSystem: () -> Void = { [weak self] in
+            Task { @MainActor in
+                for resource in resources {
+                    guard isCurrent() else { decisionHandler(.deny); return }
+                    switch AVCaptureDevice.authorizationStatus(for: resource.device) {
+                    case .authorized: continue
+                    case .notDetermined:
+                        guard self?.window?.isKeyWindow == true,
+                              await AVCaptureDevice.requestAccess(for: resource.device) else {
+                            decisionHandler(.deny)
+                            return
+                        }
+                    default:
+                        decisionHandler(.deny)
+                        return
+                    }
+                }
+                decisionHandler(isCurrent() ? .grant : .deny)
+            }
+        }
+        if missing.isEmpty {
+            authorizeSystem()
+            return
+        }
+
+        guard window?.isKeyWindow == true, !mediaPermissionRequestPending else {
+            decisionHandler(.deny)
+            return
+        }
+        mediaPermissionRequestPending = true
+        channel.invokeMethod("onMacOSMediaPermissionRequested", arguments: [
+            "origin": address, "resources": missing.map(\.name),
+        ]) { [weak self] response in
+            self?.mediaPermissionRequestPending = false
+            guard isCurrent() else { decisionHandler(.deny); return }
+            guard let approved = response as? Bool else { decisionHandler(.prompt); return }
+            guard approved else { decisionHandler(.deny); return }
+            if let key {
+                let preferences = UserDefaults.standard
+                let approvedMask = missing.reduce(preferences.integer(forKey: key)) { $0 | $1.bit }
+                preferences.set(approvedMask, forKey: key)
+            }
+            authorizeSystem()
+        }
+    }
+
+    private var mediaViewportIsVisible: Bool {
+        window?.isVisible == true && window?.isMiniaturized == false &&
+            !isHiddenOrHasHiddenAncestor && !visibleRect.isEmpty
+    }
+
+    private func mediaOrigin(from url: URL?) -> String? {
+        guard let url, var components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let host = components.host?.lowercased(), !host.isEmpty,
+              components.scheme == "https" ||
+                (components.scheme == "http" && ["localhost", "127.0.0.1", "::1", "[::1]"].contains(host)) else {
+            return nil
+        }
+        components.host = host
+        if components.port == (components.scheme == "https" ? 443 : 80) {
+            components.port = nil
+        }
+        components.path = ""
+        components.query = nil
+        components.fragment = nil
+        components.user = nil
+        components.password = nil
+        return components.string
     }
 
     // Laisse s'ouvrir les popups/nouveaux onglets (window.open, target=_blank)
