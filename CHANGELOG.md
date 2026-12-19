@@ -1,3 +1,26 @@
+## 1.0.8
+
+Cross-platform release merging the community pull requests from [@realdev-fr](https://github.com/realdev-fr) (#5 to #12) — thank you! All additions are opt-in unless stated otherwise.
+
+Windows:
+- **Windows: POST navigations are preserved without an interception callback** (#5). The navigation is only cancelled and replayed when `onNavigationRequest` is supplied, so a form POST keeps its method and body otherwise. The flag is re-sent when a retained view is resumed.
+- **Windows: start a retained web view in the background** (#6). `WebviewPlusWindowsView.startInBackground(initialUrl: ...)` loads a page before any widget is shown; notification callbacks set on the handle stay active until `close()`. While hidden, script dialogs, popups and external protocol launches are suppressed. Resuming restores notification and permission callbacks. Navigation cancelled by a newer load is no longer reported as an error (`OperationCanceled`).
+- **Windows: WebView2 runtime checks and startup diagnostics** (#7). New `WebViewEnvironment.isWindowsRuntimeAvailable()`, `WebviewWidget.onCreationError` and `onContentLoading`.
+
+macOS / iOS:
+- **Apple: Swift package product `webview-plus`** (#8), the name Flutter's Swift Package Manager integration expects (the `flutter-webview` product is kept).
+- **macOS: retained WKWebView and background notifications** (#9). New `WebviewPlusMacOSView` handle (`startInBackground`, `close`, `reportNotificationClicked`), `onMacOSNotificationReceived`, `onNotificationPermissionRequested` on macOS and `WebviewSettings.macOSDataStoreIdentifier` (persistent data store on macOS 14+).
+- **macOS: camera and microphone permission decisions** (#10). New `WebviewWidget.onMacOSMediaPermissionRequested`, `WebviewSettings.macOSRememberMediaPermissions` and `WebviewBaseController.clearMacOSMediaPermissions()` (macOS 12+).
+- **macOS / Linux: `goBack()` / `goForward()` do nothing when there is no history** (#12), instead of leaving the view stuck in an "internal navigation" state.
+
+Linux:
+- **Linux: retained private WebKit sessions** (#11). New `WebviewPlusLinuxView` handle (`WebviewWidget.linuxView`) with a private data folder, `onLinuxPermissionRequested`, `onNotification`, persisted notification decisions and a WebProcess extension that checks frame origins before media grants. Without WebKitGTK 4.1 development files the plugin builds an unavailable adapter.
+
+Android / Web:
+- **Android: `showSoftKeyboard()` native implementation** (`InputMethodManager.showSoftInput`) and the matching method on `WebviewPlusController` (no-op on other platforms; the web controller already implements it).
+
+Maintainer notes: conflicts between #5/#6 and #9/#10/#11 were resolved by hand and the merged result passes `flutter analyze` (no errors) and `flutter test`. The native Linux and macOS code was merged but not compiled on those platforms.
+
 ## 1.0.7
 
 - **Web: fix missing `showSoftKeyboard` implementation.** The web controller now implements the method (no-op, as browsers handle the keyboard).

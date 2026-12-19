@@ -1378,6 +1378,14 @@ class WebviewPlusPlatformView(
                 webView.requestFocus()
                 result.success(null)
             }
+            "showSoftKeyboard" -> {
+                webView.isFocusable = true
+                webView.isFocusableInTouchMode = true
+                webView.requestFocus()
+                val imm = webView.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager
+                imm?.showSoftInput(webView, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
+                result.success(null)
+            }
             "reload" -> {
                 webView.reload()
                 result.success(null)

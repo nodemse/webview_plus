@@ -67,6 +67,10 @@ abstract class WebviewPlusController {
   /// `iframe.focus()`. Ne lève jamais d'exception.
   Future<void> requestFocus();
 
+  /// Android : affiche le clavier pour le champ éditable ayant le focus dans la Webview
+  /// (`InputMethodManager.showSoftInput`). Sans effet sur les autres plateformes.
+  Future<void> showSoftKeyboard() async {}
+
   Future<void> reload();
   Future<void> goBack();
   Future<void> goForward();
@@ -694,6 +698,13 @@ class WebviewBaseController implements WebviewPlusController {
       await _channel.invokeMethod<void>('requestFocus');
     } on MissingPluginException {
       // Plateforme sans focus natif à donner : le focus Flutter suffit.
+    } catch (_) {}
+  }
+
+  @override
+  Future<void> showSoftKeyboard() async {
+    try {
+      await _channel.invokeMethod<void>('showSoftKeyboard');
     } catch (_) {}
   }
 
