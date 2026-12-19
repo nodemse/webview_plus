@@ -90,8 +90,16 @@ abstract class WebviewPlusController {
   bool hasJavaScriptHandler(String handlerName);
 }
 
-/// Callback appelé à chaque tentative de navigation.
-/// Retourner `true` autorise la navigation, `false` la bloque.
+/// Notification event from an externally owned native session.
+/// A null title withdraws the notification.
+typedef WebviewNotificationCallback = FutureOr<bool> Function(
+  int id, {
+  required Uri origin,
+  required String? title,
+  required String? body,
+  required bool silent,
+});
+
 typedef NavigationRequestCallback = FutureOr<bool> Function(WebviewPlusController controller, Uri uri);
 
 /// Handles a macOS web notification. A null title asks the host to remove it.
@@ -253,6 +261,8 @@ class WebviewBaseController implements WebviewPlusController {
   FutureOr<bool?> Function(Uri)? _onNotificationPermissionRequested;
   WebviewMacOSNotificationCallback? _onMacOSNotificationReceived;
   WebviewMacOSMediaPermissionCallback? _onMacOSMediaPermissionRequested;
+  FutureOr<bool?> Function(Uri, List<String>)? _onLinuxPermissionRequested;
+  WebviewNotificationCallback? _onNotification;
   WebviewMessageCallback? _onMessageReceived;
   WebviewLoadCallback? _onLoadStart;
   WebviewLoadCallback? _onLoadStop;
@@ -283,6 +293,8 @@ class WebviewBaseController implements WebviewPlusController {
     FutureOr<bool?> Function(Uri)? onNotificationPermissionRequested,
     WebviewMacOSNotificationCallback? onMacOSNotificationReceived,
     WebviewMacOSMediaPermissionCallback? onMacOSMediaPermissionRequested,
+    FutureOr<bool?> Function(Uri, List<String>)? onLinuxPermissionRequested,
+    WebviewNotificationCallback? onNotification,
     WebviewMessageCallback? onMessageReceived,
     WebviewLoadCallback? onLoadStart,
     WebviewLoadCallback? onLoadStop,
@@ -311,6 +323,8 @@ class WebviewBaseController implements WebviewPlusController {
       .._onNotificationPermissionRequested = onNotificationPermissionRequested
       .._onMacOSNotificationReceived = onMacOSNotificationReceived
       .._onMacOSMediaPermissionRequested = onMacOSMediaPermissionRequested
+      .._onLinuxPermissionRequested = onLinuxPermissionRequested
+      .._onNotification = onNotification
       .._onMessageReceived = onMessageReceived
       .._onLoadStart = onLoadStart
       .._onLoadStop = onLoadStop
@@ -386,10 +400,26 @@ class WebviewBaseController implements WebviewPlusController {
             (origin.scheme != 'https' && origin.scheme != 'http')) return null;
         return await _onNotificationPermissionRequested?.call(origin);
 
+      case 'onLinuxPermissionRequested':
+        final arguments = call.arguments;
+        if (arguments case {
+          'origin': final String address,
+          'resources': final List resources,
+        }) {
+          final origin = Uri.tryParse(address);
+          if (origin != null &&
+              origin.hasAuthority &&
+              resources.every((resource) => resource is String)) {
+            return await _onLinuxPermissionRequested?.call(origin, resources.cast<String>());
+          }
+        }
+        return null;
+
       case 'onNotification':
         final arguments = call.arguments as Map;
         final origin = Uri.parse(arguments['origin'] as String);
-        return await _onMacOSNotificationReceived?.call(
+        final handler = _onMacOSNotificationReceived ?? _onNotification;
+        return await handler?.call(
               arguments['id'] as int,
               origin: origin,
               title: arguments['title'] as String?,

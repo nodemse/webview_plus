@@ -10,6 +10,7 @@ import 'webview_plus_context_menu.dart';
 import 'webview_plus_controller.dart';
 import 'webview_plus_initial_data.dart';
 import 'webview_plus_linux_embedded.dart';
+import 'webview_plus_linux_view.dart';
 import 'webview_plus_preloader.dart';
 import 'webview_plus_settings.dart';
 import 'webview_plus_windows_notification.dart';
@@ -38,6 +39,7 @@ class WebviewWidget extends StatefulWidget {
     this.webViewEnvironment,
     this.windowsView,
     this.macOSView,
+    this.linuxView,
     this.initialUrl,
     this.initialAsset,
     this.initialFile,
@@ -100,6 +102,9 @@ class WebviewWidget extends StatefulWidget {
   /// Optionally reuses a host-owned native browser on macOS. Use a new widget
   /// key when changing handles and attach a handle to only one widget at a time.
   final WebviewPlusMacOSView? macOSView;
+
+  /// An externally owned Linux session. Widget disposal parks it.
+  final WebviewPlusLinuxView? linuxView;
   final String? initialUrl;
   final String? initialAsset;
   final String? initialFile;
@@ -256,6 +261,9 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
   double? _windowsLastSentScale;
 
   int? _linuxViewId;
+  int? _linuxAttachment;
+  int? _linuxHandledPointer;
+  VoidCallback? _linuxFocusHandler;
   int? _linuxTextureId;
 
   /// Mode intégré (Webview GTK native sous la vue Flutter, voir
@@ -491,15 +499,24 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
   void _onLinuxGlobalPointer(PointerEvent event) {
     if (event is! PointerDownEvent) return;
     final viewId = _linuxViewId;
-    final rect = _linuxLastRect;
-    if (viewId == null || rect == null || !_linuxReady || !_linuxEmbedded) {
-      return;
-    }
+    if (viewId == null || !_linuxReady || !_linuxEmbedded) return;
     if (event.viewId != _linuxFlutterViewId) return;
-    if (rect.contains(event.position)) return;
-    _globalLinuxChannel
-        .invokeMethod('blurFocus', {'viewId': viewId})
-        .catchError((_) {});
+    // Geometry alone cannot distinguish the WebView from a Flutter dialog or
+    // call control painted above its hole. Wait for the hit-test Listener.
+    scheduleMicrotask(() {
+      if (!mounted) return;
+      if (widget.linuxView != null &&
+          widget.linuxView!.attachment != _linuxAttachment) {
+        return;
+      }
+      final handled = _linuxHandledPointer == event.pointer;
+      _linuxHandledPointer = null;
+      if (!handled) {
+        _globalLinuxChannel
+            .invokeMethod('blurFocus', {'viewId': viewId})
+            .catchError((_) {});
+      }
+    });
   }
 
   /// F12 / Ctrl+Maj+I : ouvre l'inspecteur WebKit de la Webview visible.
@@ -765,14 +782,11 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
     }
   }
 
-  /// Comme Windows, Linux affiche la Webview via une vraie texture Flutter
-  /// (voir `create_linux_webview` / `linux_texture_bridge_*` côté C++) : le
-  /// WebKitWebView tourne dans une fenêtre GTK hors écran dont le contenu
-  /// est capturé et republié comme `FlPixelBufferTexture`. Ceci remplace
-  /// l'ancienne approche (widget GTK superposé en overlay, positionné via
-  /// `setFrame`), qui n'existe plus côté natif.
+  /// Attach the optional host-owned Linux view or create a widget-owned view.
+  /// Embedded mode reveals GTK below Flutter; the native response selects the
+  /// texture fallback when embedding is unavailable.
   Future<void> _initLinuxWebview() async {
-    final id = DateTime.now().microsecondsSinceEpoch;
+    final id = widget.linuxView?.id ?? DateTime.now().microsecondsSinceEpoch;
     setState(() {
       _linuxViewId = id;
       _linuxReady = false;
@@ -782,7 +796,7 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
     });
 
     try {
-      final dynamic result = await _globalLinuxChannel.invokeMethod('create', {
+      final parameters = <String, dynamic>{
         'viewId': id,
         // Vue Flutter (fenêtre principale ou secondaire) qui affiche ce
         // widget : le natif y rattache la Webview.
@@ -799,23 +813,29 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
         'scrollbarTheme': _resolveDesktopScrollbarTheme(),
         'contextMenuItems':
             widget.contextMenuItems.map((e) => e.toMap()).toList(),
-      });
-
+      };
+      final pending = widget.linuxView != null
+          ? widget.linuxView!.attach(parameters)
+          : _globalLinuxChannel.invokeMethod('create', parameters);
+      // Capture this widget's lease before another attach can increment it.
+      _linuxAttachment = widget.linuxView?.attachment;
+      final dynamic result = await pending;
       final Map<dynamic, dynamic> response =
           Map<dynamic, dynamic>.from(result as Map);
       final bool embedded = response['embedded'] == true;
       final textureId = embedded ? null : response['textureId'] as int?;
 
       final controller =
-          _makeController(id, contextMenuItems: widget.contextMenuItems);
+          widget.linuxView?.controller ?? _makeController(id, contextMenuItems: widget.contextMenuItems);
 
       if (!mounted) {
         // Le widget a été démonté pendant la création native : `dispose()`
         // a déjà été envoyé alors que la vue n'existait pas encore (no-op
         // côté C++). Sans cet appel, la fenêtre hôte hors écran resterait
         // vivante (capture + rendu en tâche de fond) jusqu'à la fermeture.
-        unawaited(_globalLinuxChannel
-            .invokeMethod('dispose', {'viewId': id}).catchError((_) {}));
+        if (widget.linuxView == null) {
+          unawaited(_globalLinuxChannel.invokeMethod('dispose', {'viewId': id}).catchError((_) {}));
+        }
         return;
       }
       setState(() {
@@ -823,7 +843,10 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
         _linuxTextureId = textureId;
         _linuxReady = embedded || textureId != null;
       });
+      _linuxFocusHandler = () { if (mounted) _linuxFocusNode.requestFocus(); };
+      controller.focusRequestHandler = _linuxFocusHandler;
       _handleControllerCreated(controller);
+      if (widget.linuxView != null) _showContent();
       // Le widget peut déjà avoir été peint (et donc avoir une taille
       // connue) avant que la création native ne se termine.
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -1215,6 +1238,7 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
               });
             },
             onPointerDown: (event) {
+              _linuxHandledPointer = event.pointer;
               _linuxFocusNode.requestFocus();
               _globalLinuxChannel.invokeMethod('setCursorPos', {
                 'viewId': _linuxViewId,
@@ -1610,7 +1634,14 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
       _globalWindowsChannel.invokeMethod('dispose', {'viewId': _windowsViewId});
     }
     if (_linuxViewId != null) {
-      _globalLinuxChannel.invokeMethod('dispose', {'viewId': _linuxViewId});
+      if (widget.linuxView != null) {
+        if (identical(widget.linuxView!.controller.focusRequestHandler, _linuxFocusHandler)) {
+          widget.linuxView!.controller.focusRequestHandler = null;
+        }
+        unawaited(widget.linuxView!.park(_linuxAttachment));
+      } else {
+        _globalLinuxChannel.invokeMethod('dispose', {'viewId': _linuxViewId});
+      }
     }
     _linuxFocusNode.dispose();
     _curtainSafetyTimer?.cancel();

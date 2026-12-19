@@ -16,7 +16,19 @@ set(PLUGIN_NAME "webview_plus_plugin")
 # par les distributions récentes ; c'est celle utilisée par les autres
 # plugins Flutter Linux officiels (ex: webview_flutter).
 find_package(PkgConfig REQUIRED)
-pkg_check_modules(WEBKIT REQUIRED IMPORTED_TARGET webkit2gtk-4.1)
+pkg_check_modules(WEBKIT QUIET IMPORTED_TARGET webkit2gtk-4.1>=2.40)
+if(NOT WEBKIT_FOUND)
+  # Keep the existing CEF distribution buildable without WebKitGTK. The
+  # opt-in WebKit mode reports unavailable instead of using a shared profile.
+  add_library(${PLUGIN_NAME} SHARED "webview_plus_unavailable.cc")
+  apply_standard_settings(${PLUGIN_NAME})
+  target_compile_definitions(${PLUGIN_NAME} PRIVATE FLUTTER_PLUGIN_IMPL)
+  target_include_directories(${PLUGIN_NAME} INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+  target_link_libraries(${PLUGIN_NAME} PRIVATE flutter)
+  set(webview_plus_bundled_libraries "" PARENT_SCOPE)
+  message(STATUS "WebKitGTK unavailable: Linux CEF remains supported")
+  return()
+endif()
 # La cible `PkgConfig::GTK` est normalement déclarée par le CMakeLists de
 # l'application hôte ; on la crée ici si ce n'est pas le cas, plutôt que
 # d'échouer à la configuration.
@@ -30,6 +42,7 @@ list(APPEND PLUGIN_SOURCES
   "common/method_channel_utils.cc"
   "rendering/texture_bridge_linux.cc"
   "webview/linux_webview.cc"
+  "webview/retained_session.cc"
   "webview/webview_method_handler.cc"
 )
 
@@ -65,6 +78,14 @@ target_link_libraries(${PLUGIN_NAME} PRIVATE flutter)
 target_link_libraries(${PLUGIN_NAME} PRIVATE PkgConfig::GTK)
 target_link_libraries(${PLUGIN_NAME} PRIVATE PkgConfig::WEBKIT)
 target_link_libraries(${PLUGIN_NAME} PRIVATE ${CMAKE_DL_LIBS})
+
+# Trusted WebProcess origin inventory. Installed below lib so WebKit does not
+# try to load unrelated Flutter/plugin libraries as WebProcess extensions.
+pkg_check_modules(WEBKIT_EXTENSION REQUIRED IMPORTED_TARGET webkit2gtk-web-extension-4.1)
+add_library(webview_plus_media_origin MODULE "webview/media_origin_extension.cc")
+apply_standard_settings(webview_plus_media_origin)
+target_link_libraries(webview_plus_media_origin PRIVATE PkgConfig::WEBKIT_EXTENSION)
+install(TARGETS webview_plus_media_origin LIBRARY DESTINATION "lib/webview-plus-extensions")
 
 # List of absolute paths to libraries that should be bundled with the plugin.
 # This list could contain prebuilt libraries, or libraries created by an

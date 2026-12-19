@@ -1,7 +1,11 @@
 #include <cmath>
+#include "webview/retained_session.h"
 #include <dlfcn.h>
 #include "webview/webview_internal.h"
 #include "common/method_channel_utils.h"
+#ifdef GDK_WINDOWING_WAYLAND
+#include <gdk/gdkwayland.h>
+#endif
 
 #include <unistd.h>
 #include <climits>
@@ -611,6 +615,8 @@ extern "C" void set_dev_tools_enabled_for_linux_webview(gpointer webview_ptr,
     return;
   }
   WebKitSettings *webkit_settings = webkit_web_view_get_settings(webview->web_view);
+  webkit_settings_set_enable_webrtc(webkit_settings, TRUE);
+  webkit_settings_set_enable_media_stream(webkit_settings, TRUE);
   webkit_settings_set_enable_developer_extras(webkit_settings, enabled);
 }
 
@@ -881,6 +887,7 @@ void destroy_linux_webview(gpointer data) {
   if (webview == nullptr || webview->disposed) {
     return;
   }
+  retained_webview_disconnect(webview);
   webview->disposed = TRUE;
 
   // Plus aucun signal / message ne doit atteindre `webview` après ce point.
@@ -1168,11 +1175,12 @@ LinuxWebview *create_linux_webview(WebviewPlusPlugin *self, gint64 view_id,
   LinuxWebview *webview = g_new0(LinuxWebview, 1);
   webview->ref_count = 1;
   webview->embedded = embedded;
+  webview->input_enabled = TRUE;
   webview->plugin = self;
   webview->view_id = view_id;
   webview->content_manager = webkit_user_content_manager_new();
   webview->web_view = WEBKIT_WEB_VIEW(
-      webkit_web_view_new_with_user_content_manager(webview->content_manager));
+      retained_webview_new(webview->content_manager, creation_params));
   g_object_set_data(G_OBJECT(webview->web_view), kInstanceKey, webview);
   // Pas de `g_object_ref_sink` ici : à la différence de l'ancienne
   // implémentation (widget flottant jusqu'à son ajout dans le GtkOverlay),
@@ -1190,6 +1198,8 @@ LinuxWebview *create_linux_webview(WebviewPlusPlugin *self, gint64 view_id,
   FlValue *settings = map_lookup(creation_params, "initialSettings");
 
   WebKitSettings *webkit_settings = webkit_web_view_get_settings(webview->web_view);
+  webkit_settings_set_enable_webrtc(webkit_settings, TRUE);
+  webkit_settings_set_enable_media_stream(webkit_settings, TRUE);
   // Indispensable en mode texture/offscreen : le compositeur accéléré de
   // WebKitGTK (EGL/GLX) a besoin d'une vraie fenêtre X11 native pour créer
   // sa surface GL. Le GtkOffscreenWindow qui héberge `web_view` (voir
@@ -1450,6 +1460,7 @@ LinuxWebview *create_linux_webview(WebviewPlusPlugin *self, gint64 view_id,
   webview->frame_height = 1;
   linux_texture_bridge_resize(webview->bridge, 1, 1);
 
+  retained_webview_connect(webview, creation_params);
   const gchar *initial_asset = map_lookup_string(creation_params, "initialAsset");
   const gchar *initial_file = map_lookup_string(creation_params, "initialFile");
   const gchar *initial_url = map_lookup_string(creation_params, "initialUrl");
@@ -1518,6 +1529,31 @@ void root_method_call_cb(FlMethodChannel *channel, FlMethodCall *method_call,
   const gchar *method = fl_method_call_get_name(method_call);
   FlValue *args = fl_method_call_get_args(method_call);
 
+  if (strcmp(method, "activateWindow") == 0) {
+    FlView* view = fl_plugin_registrar_get_view(self->registrar);
+    GtkWidget* window = view ? gtk_widget_get_toplevel(GTK_WIDGET(view)) : nullptr;
+    if (window && GTK_IS_WINDOW(window)) {
+      const gchar* token = map_lookup_string(args, "activationToken");
+      if (token && *token) {
+#ifdef GDK_WINDOWING_WAYLAND
+        GdkDisplay* display = gtk_widget_get_display(window);
+        if (GDK_IS_WAYLAND_DISPLAY(display))
+          gdk_wayland_display_set_startup_notification_id(display, token);
+#endif
+        gtk_window_set_startup_id(GTK_WINDOW(window), token);
+      }
+      gtk_widget_show(window);
+      gtk_window_deiconify(GTK_WINDOW(window));
+      gtk_window_present(GTK_WINDOW(window));
+    }
+    respond(method_call, success_response());
+    return;
+  }
+  if (strcmp(method, "isAvailable") == 0) {
+    respond(method_call, success_response(fl_value_new_bool(TRUE)));
+    return;
+  }
+
   if (strcmp(method, "warmUp") == 0) {
     warm_up_webkit();
     respond(method_call, success_response());
@@ -1531,7 +1567,8 @@ void root_method_call_cb(FlMethodChannel *channel, FlMethodCall *method_call,
               error_response("invalid_argument", "viewId manquant."));
       return;
     }
-    LinuxWebview *webview = create_linux_webview(self, view_id, args);
+    auto* existing = static_cast<LinuxWebview*>(g_hash_table_lookup(self->webviews, &view_id));
+    LinuxWebview *webview = existing ? existing : create_linux_webview(self, view_id, args);
     if (webview == nullptr) {
       respond(method_call,
               error_response("creation_error",
@@ -1562,6 +1599,24 @@ void root_method_call_cb(FlMethodChannel *channel, FlMethodCall *method_call,
     // Vue déjà détruite (ou jamais créée) : no-op silencieux pour toutes
     // les méthodes d'instance ci-dessous, à l'image du comportement
     // précédent de `setFrame` dans ce cas.
+    respond(method_call, success_response());
+    return;
+  }
+
+  if (strcmp(method, "setInputEnabled") == 0) {
+    webview->input_enabled = map_lookup_bool(args, "enabled", TRUE);
+    if (!webview->input_enabled) {
+      for (guint button = 1; button <= 3; button++)
+        linux_texture_bridge_dispatch_pointer(webview->bridge, GDK_BUTTON_RELEASE,
+            webview->last_pointer_x, webview->last_pointer_y, button, 0, 0);
+      linux_texture_bridge_set_text_focus(webview->bridge, FALSE);
+    }
+    respond(method_call, success_response());
+    return;
+  }
+  if (!webview->input_enabled && (strcmp(method, "setPointerButton") == 0 ||
+      strcmp(method, "setCursorPos") == 0 || strcmp(method, "setScrollDelta") == 0 ||
+      strcmp(method, "sendKeyEvent") == 0)) {
     respond(method_call, success_response());
     return;
   }
@@ -1704,4 +1759,4 @@ void root_method_call_cb(FlMethodChannel *channel, FlMethodCall *method_call,
 
   respond(method_call,
           FL_METHOD_RESPONSE(fl_method_not_implemented_response_new()));
-}
+}

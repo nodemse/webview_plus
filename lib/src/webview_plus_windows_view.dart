@@ -64,6 +64,8 @@ class WebviewPlusWindowsView {
     return _setVisibility(
       'resume',
       callbacks: {
+        'hasNavigationRequestCallback':
+            options['hasNavigationRequestCallback'] == true,
         'hasWindowsNotificationCallback':
             _notifications != null ||
             options['hasWindowsNotificationCallback'] == true,

@@ -571,3 +571,46 @@ the applicable usage descriptions, sandbox entitlements and macOS device authori
 Set `WebviewSettings(macOSRememberMediaPermissions: true)` to retain explicit approvals per
 origin and persistent data store. Call `WebviewBaseController.clearMacOSMediaPermissions()`
 to discard the choices for that store so future requests go through permission handling again.
+
+### Opt-in retained Linux sessions
+
+`WebviewPlusLinuxView(id, controller)` keeps a Linux WebKitGTK view alive while
+Flutter widgets move or disappear. Create `WebviewBaseController.init` and its
+`onLinuxPermissionRequested` / `onNotification` callbacks before `attach`.
+Pass a private absolute `userDataFolder` and the main `flutterViewId`; then pass
+the same owner through `WebviewWidget(linuxView: owner)`. Disposing that widget
+parks the native view. Explicitly call `owner.close()` at account/application
+shutdown. Concurrent attaches create once; attachment leases prevent an old
+widget from hiding a newer one.
+
+The host Flutter view must be an overlay child of `GtkOverlay`, above the native
+WebKit views and below host overlays. Existing native title bars/resize handles
+keep their stacking order. The Linux root channel exposes `isAvailable`,
+`setInputEnabled` for host editing gestures, and `activateWindow` accepting the
+notification daemon's activation token. Notification clicks are dispatched to
+the original document with `dispatchNotificationClick`; withdrawals use
+`closeNotification`. The application presents the system notification once.
+
+Persistent HTTPS permission decisions are scoped to the supplied data folder
+and origin. A WebProcess extension checks frame origins before media grants and
+permission queries. WebKitGTK's public media request omits the requesting frame
+origin, so this mode conservatively denies microphone/camera after any
+cross-origin/opaque iframe has appeared, until a top-level reload.
+
+Top-origin notification requests remain available with unrelated frames on
+WebKitGTK 2.52+, where WebCore itself rejects foreign-frame requests. Earlier
+runtimes retain the conservative policy. Stored allow/deny decisions seed
+`initialize-notification-permissions` before a new WebProcess, so a site reads
+the correct grant from `Notification.permission` before proactively requesting
+it. Legacy hashed groups are retained and acquire their origin when known.
+Changing a notification decision through `sitePermissions` relaunches the affected
+WebProcess before reloading; a document reload alone retains the stale permission
+cache. This may also reload views sharing that process/profile. Media revocation
+stops capture and reloads as before.
+
+Without WebKitGTK 4.1 development files (GTK 3, >=2.40), Linux builds an
+unavailable adapter so applications with another browser engine remain
+buildable. Capture support does not guarantee WebRTC calling: the tested distro
+packages lack RTCPeerConnection, and WebKit disabled WebRTC in the 2.54 stable
+branch while replacing its backend:
+https://bugs.webkit.org/show_bug.cgi?id=321290

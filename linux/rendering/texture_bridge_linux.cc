@@ -534,8 +534,12 @@ void raise_below_flview(LinuxTextureBridge *bridge) {
     return;
   }
   GtkOverlay *overlay = GTK_OVERLAY(bridge->overlay);
-  gtk_overlay_reorder_overlay(overlay, GTK_WIDGET(bridge->web_view), -1);
-  gtk_overlay_reorder_overlay(overlay, bridge->flview, -1);
+  // Preserve native host overlays (title bar, resize handles) above Flutter.
+  gint flutter_index = 0, web_index = 0;
+  gtk_container_child_get(GTK_CONTAINER(overlay), bridge->flview, "index", &flutter_index, nullptr);
+  gtk_container_child_get(GTK_CONTAINER(overlay), GTK_WIDGET(bridge->web_view), "index", &web_index, nullptr);
+  gtk_overlay_reorder_overlay(overlay, GTK_WIDGET(bridge->web_view),
+      web_index < flutter_index ? flutter_index - 1 : flutter_index);
 }
 
 // Affiche / masque réellement le widget GTK selon l'état voulu.
@@ -1037,6 +1041,8 @@ void linux_texture_bridge_dispatch_key(LinuxTextureBridge *bridge, GdkEventType 
   event->key.string = nullptr;
   event->key.group = 0;
   event->key.is_modifier = 0;
+  GdkSeat* seat = gdk_display_get_default_seat(gdk_window_get_display(window));
+  if (seat) gdk_event_set_device(event, gdk_seat_get_keyboard(seat));
   if (bridge->embedded) {
     // `gtk_main_do_event` route les touches vers le widget FOCUSÉ de la
     // fenêtre (la FlView) ; on les envoie donc directement au WebKitWebView.
