@@ -296,15 +296,19 @@ void handle_instance_method_call(LinuxWebview *webview,
   }
 
   if (strcmp(method, "goBack") == 0) {
-    webview->is_navigating_internally = TRUE;
-    webkit_web_view_go_back(web_view);
+    if (webkit_web_view_can_go_back(web_view)) {
+      webview->is_navigating_internally = TRUE;
+      webkit_web_view_go_back(web_view);
+    }
     respond(method_call, success_response());
     return;
   }
 
   if (strcmp(method, "goForward") == 0) {
-    webview->is_navigating_internally = TRUE;
-    webkit_web_view_go_forward(web_view);
+    if (webkit_web_view_can_go_forward(web_view)) {
+      webview->is_navigating_internally = TRUE;
+      webkit_web_view_go_forward(web_view);
+    }
     respond(method_call, success_response());
     return;
   }
