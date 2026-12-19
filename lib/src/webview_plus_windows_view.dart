@@ -22,7 +22,11 @@ class WebviewPlusWindowsView {
     _owner = owner;
     final creation = _creation;
     if (creation == null) return _creation = _create(options);
-    return _setVisibility('resume').then((_) => creation);
+    return _setVisibility(
+      'resume',
+      hasNavigationRequestCallback:
+          options['hasNavigationRequestCallback'] as bool,
+    ).then((_) => creation);
   }
 
   Future<int> _create(Map<String, Object?> options) async {
@@ -40,11 +44,17 @@ class WebviewPlusWindowsView {
     return _setVisibility('park');
   }
 
-  Future<void> _setVisibility(String method) {
+  Future<void> _setVisibility(
+    String method, {
+    bool? hasNavigationRequestCallback,
+  }) {
     final result = _visibility.then((_) async {
       await _creation;
       if (_closing != null) return;
-      await _channel.invokeMethod<void>(method, {'viewId': _id});
+      await _channel.invokeMethod<void>(method, {
+        'viewId': _id,
+        'hasNavigationRequestCallback': ?hasNavigationRequestCallback,
+      });
     });
     // Keep commands ordered when one widget leaves as another enters.
     _visibility = result.then<void>(

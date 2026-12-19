@@ -139,6 +139,7 @@ class WebViewPlusInstance {
 
   // `onLoadResource` : actif seulement si Dart a fourni le callback.
   void SetInterceptResources(bool enabled) { intercept_resources_ = enabled; }
+  void SetInterceptNavigation(bool enabled) { intercept_navigation_ = enabled; }
   void SetHandleNotifications(bool enabled) { handle_notifications_ = enabled; }
   void SetHandleNotificationPermission(bool enabled) {
     handle_notification_permission_ = enabled;
@@ -209,6 +210,7 @@ class WebViewPlusInstance {
   std::wstring initial_css_;
 
   bool is_navigating_internally_ = false;
+  bool intercept_navigation_ = false;
   bool disable_context_menu_ = false;
   bool disable_long_press_links_ = false;
   std::wstring selection_css_color_;

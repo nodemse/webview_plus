@@ -680,6 +680,7 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
         'initialData': widget.initialData?.toMap(),
         'initialCss': widget.initialCss,
         'initialSettings': widget.initialSettings.toMap(),
+        'hasNavigationRequestCallback': widget.onNavigationRequest != null,
         'hasLoadResourceCallback': widget.onLoadResource != null,
         'hasWindowsNotificationCallback': _windowsNotifications != null,
         'hasNotificationPermissionCallback': _windowsPermissions != null,

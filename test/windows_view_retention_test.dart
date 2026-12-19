@@ -31,6 +31,7 @@ void main() {
         home: WebviewWidget(
           windowsView: view,
           initialUrl: 'https://example.test/second',
+          onNavigationRequest: (_, _) => true,
         ),
       );
 
@@ -64,6 +65,9 @@ void main() {
         commands.first.arguments['initialUrl'],
         'https://example.test/first',
       );
+      expect(commands.first.arguments['hasNavigationRequestCallback'], isFalse);
+      final resume = commands.singleWhere((call) => call.method == 'resume');
+      expect(resume.arguments['hasNavigationRequestCallback'], isTrue);
     },
     variant: windows,
   );
