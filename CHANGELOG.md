@@ -1,3 +1,6 @@
+## 1.0.9
+- New `WebviewCookieManager`: `getCookies(url)` returns the `Cookie` header (including `HttpOnly` cookies) and `setCookies(url, headers)` stores `Set-Cookie` headers. Android, iOS, macOS, Windows (after a webview was created) and Linux (default WebKit context).
+
 ## 1.0.8
 
 Cross-platform release merging the community pull requests from [@realdev-fr](https://github.com/realdev-fr) (#5 to #12) — thank you! All additions are opt-in unless stated otherwise.

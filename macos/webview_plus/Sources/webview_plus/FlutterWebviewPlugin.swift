@@ -22,6 +22,10 @@ public class WebviewPlusPlugin: NSObject, FlutterPlugin {
       switch call.method {
       case "clearCache":
         clearWebsiteData(ofTypes: [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache], result: result)
+      case "getCookies":
+        getCookies(arguments: call.arguments, result: result)
+      case "setCookies":
+        setCookies(arguments: call.arguments, result: result)
       case "clearCookies":
         clearWebsiteData(ofTypes: [WKWebsiteDataTypeCookies], result: result)
       case "clearAllData":
@@ -80,4 +84,50 @@ public class WebviewPlusPlugin: NSObject, FlutterPlugin {
       result(FlutterMethodNotImplemented)
     }
   }
+}
+
+// -- WebviewCookieManager ---------------------------------------------------
+
+private func getCookies(arguments: Any?, result: @escaping FlutterResult) {
+  guard let args = arguments as? [String: Any],
+        let address = args["url"] as? String,
+        let url = URLComponents(string: address),
+        let host = url.host else {
+    result(nil)
+    return
+  }
+  let path = url.path.isEmpty ? "/" : url.path
+  WKWebsiteDataStore.default().httpCookieStore.getAllCookies { cookies in
+    let now = Date()
+    let matching = cookies.filter { cookie in
+      let domain = cookie.domain
+      let domainMatches = domain.hasPrefix(".")
+        ? host == String(domain.dropFirst()) || host.hasSuffix(domain)
+        : host == domain
+      let prefix = cookie.path.hasSuffix("/") ? cookie.path : cookie.path + "/"
+      let pathMatches = path == cookie.path || path.hasPrefix(prefix)
+      let alive = cookie.expiresDate.map { $0 > now } ?? true
+      return domainMatches && pathMatches && alive && (url.scheme == "https" || !cookie.isSecure)
+    }
+    result(matching.isEmpty ? nil : matching.map { "\($0.name)=\($0.value)" }.joined(separator: "; "))
+  }
+}
+
+private func setCookies(arguments: Any?, result: @escaping FlutterResult) {
+  guard let args = arguments as? [String: Any],
+        let address = args["url"] as? String,
+        let url = URL(string: address),
+        let headers = args["cookies"] as? [String] else {
+    result(nil)
+    return
+  }
+  let store = WKWebsiteDataStore.default().httpCookieStore
+  let group = DispatchGroup()
+  for header in headers {
+    for cookie in HTTPCookie.cookies(withResponseHeaderFields: ["Set-Cookie": header], for: url) {
+      group.enter()
+      store.setCookie(cookie) { group.leave() }
+    }
+  }
+  group.notify(queue: .main) { result(nil) }
 }

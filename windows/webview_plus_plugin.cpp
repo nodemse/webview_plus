@@ -490,6 +490,8 @@ std::map<int64_t, std::unique_ptr<WebViewPlusInstance>> g_instances;
 // `WebviewCacheManager` (voir `plugins.noam.me/webview_plus_info` plus bas),
 // qui n'a sinon aucun moyen d'obtenir un profil sans Webview déjà créée.
 Microsoft::WRL::ComPtr<ICoreWebView2Profile2> g_default_profile;
+// Cookies du même profil, pour `WebviewCookieManager`.
+Microsoft::WRL::ComPtr<ICoreWebView2CookieManager> g_cookie_manager;
 
 // Valeur mémorisée par `WebviewPlusController.setWebContentsDebuggingEnabled`
 // (voir le canal `plugins.noam.me/webview_plus_info`), appliquée à toutes
@@ -1024,6 +1026,12 @@ void WebViewPlusInstance::InitializeWebView2() {
               // Capture le profil par défaut (voir `g_default_profile`) dès
               // la première instance qui en obtient un, pour le compte de
               // `WebviewCacheManager`.
+              if (!g_cookie_manager) {
+                Microsoft::WRL::ComPtr<ICoreWebView2_2> webview2;
+                if (SUCCEEDED(webview_.As(&webview2)) && webview2) {
+                  webview2->get_CookieManager(g_cookie_manager.GetAddressOf());
+                }
+              }
               if (!g_default_profile) {
                 Microsoft::WRL::ComPtr<ICoreWebView2_13> webview13;
                 if (SUCCEEDED(webview_.As(&webview13)) && webview13) {
@@ -2822,6 +2830,117 @@ std::string WebViewPlusInstance::CursorKindFromHandle(HCURSOR cursor) {
   return "basic";
 }
 
+// -- WebviewCookieManager ---------------------------------------------------
+
+namespace {
+
+std::wstring TakeCoString(LPWSTR value) {
+  std::wstring text = value ? value : L"";
+  if (value) CoTaskMemFree(value);
+  return text;
+}
+
+std::wstring TrimSpaces(const std::wstring& text) {
+  const auto first = text.find_first_not_of(L' ');
+  if (first == std::wstring::npos) return L"";
+  return text.substr(first, text.find_last_not_of(L' ') - first + 1);
+}
+
+// Applique un en-tête `Set-Cookie`. Un cookie existant garde ses attributs
+// (expiration, domaine...) : seule sa valeur est renouvelée.
+void ApplySetCookie(ICoreWebView2CookieList* list, const std::wstring& header,
+                    const std::wstring& host) {
+  const std::wstring pair = header.substr(0, header.find(L';'));
+  const auto equal = pair.find(L'=');
+  if (equal == std::wstring::npos) return;
+  const std::wstring name = TrimSpaces(pair.substr(0, equal));
+  const std::wstring value = TrimSpaces(pair.substr(equal + 1));
+
+  UINT count = 0;
+  if (list) list->get_Count(&count);
+  for (UINT i = 0; i < count; ++i) {
+    Microsoft::WRL::ComPtr<ICoreWebView2Cookie> cookie;
+    if (FAILED(list->GetValueAtIndex(i, cookie.GetAddressOf()))) continue;
+    LPWSTR current = nullptr;
+    cookie->get_Name(&current);
+    if (TakeCoString(current) != name) continue;
+    if (value.empty()) {
+      g_cookie_manager->DeleteCookie(cookie.Get());
+    } else {
+      cookie->put_Value(value.c_str());
+      g_cookie_manager->AddOrUpdateCookie(cookie.Get());
+    }
+    return;
+  }
+  if (value.empty()) return;
+  Microsoft::WRL::ComPtr<ICoreWebView2Cookie> cookie;
+  if (SUCCEEDED(g_cookie_manager->CreateCookie(name.c_str(), value.c_str(), host.c_str(),
+                                               L"/", cookie.GetAddressOf()))) {
+    cookie->put_IsSecure(TRUE);
+    cookie->put_IsHttpOnly(TRUE);
+    g_cookie_manager->AddOrUpdateCookie(cookie.Get());
+  }
+}
+
+void HandleCookies(bool write, const EncodableValue* arguments,
+                   std::shared_ptr<MethodResult<EncodableValue>> shared_result) {
+  std::string url;
+  std::vector<std::string> headers;
+  if (const auto* args = std::get_if<EncodableMap>(arguments)) {
+    if (const auto* v = FindKey(*args, "url")) {
+      if (const auto* text = std::get_if<std::string>(v)) url = *text;
+    }
+    if (const auto* v = FindKey(*args, "cookies")) {
+      if (const auto* values = std::get_if<EncodableList>(v)) {
+        for (const auto& value : *values) {
+          if (const auto* text = std::get_if<std::string>(&value)) headers.push_back(*text);
+        }
+      }
+    }
+  }
+  // Sans Webview créée depuis le lancement, les cookies sont inaccessibles
+  if (!g_cookie_manager || url.empty()) {
+    shared_result->Success();
+    return;
+  }
+
+  std::string host = url.substr(url.find("://") == std::string::npos ? 0 : url.find("://") + 3);
+  host = host.substr(0, host.find_first_of("/:?#"));
+  const std::wstring wide_host = Utf8ToWide(host);
+
+  const HRESULT started = g_cookie_manager->GetCookies(
+      Utf8ToWide(url).c_str(),
+      Microsoft::WRL::Callback<ICoreWebView2GetCookiesCompletedHandler>(
+          [write, headers, wide_host, shared_result](HRESULT hr, ICoreWebView2CookieList* list) -> HRESULT {
+            if (write) {
+              for (const auto& header : headers) {
+                ApplySetCookie(list, Utf8ToWide(header), wide_host);
+              }
+              shared_result->Success();
+              return S_OK;
+            }
+            std::wstring cookies;
+            UINT count = 0;
+            if (SUCCEEDED(hr) && list) list->get_Count(&count);
+            for (UINT i = 0; i < count; ++i) {
+              Microsoft::WRL::ComPtr<ICoreWebView2Cookie> cookie;
+              if (FAILED(list->GetValueAtIndex(i, cookie.GetAddressOf()))) continue;
+              LPWSTR name = nullptr;
+              LPWSTR value = nullptr;
+              cookie->get_Name(&name);
+              cookie->get_Value(&value);
+              if (!cookies.empty()) cookies += L"; ";
+              cookies += TakeCoString(name) + L"=" + TakeCoString(value);
+            }
+            shared_result->Success(EncodableValue(WideToUtf8(cookies)));
+            return S_OK;
+          })
+          .Get());
+  if (FAILED(started)) shared_result->Success();
+}
+
+}  // namespace
+
 void WebViewPlusPluginCApi::RegisterWithRegistrar(
     flutter::PluginRegistrarWindows* registrar) {
   auto plugin = std::make_unique<WebViewPlusPluginCApi>(registrar);
@@ -3148,6 +3267,8 @@ void WebViewPlusPluginCApi::RegisterWithRegistrar(
                          COREWEBVIEW2_BROWSING_DATA_KINDS_DISK_CACHE |
                          COREWEBVIEW2_BROWSING_DATA_KINDS_CACHE_STORAGE),
                      shared_result);
+        } else if (method == "getCookies" || method == "setCookies") {
+          HandleCookies(method == "setCookies", call.arguments(), shared_result);
         } else if (method == "clearCookies") {
           clear_data(COREWEBVIEW2_BROWSING_DATA_KINDS_COOKIES, shared_result);
         } else if (method == "clearAllData") {

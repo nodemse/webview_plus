@@ -99,6 +99,21 @@ class WebviewPlusPlugin : FlutterPlugin, ActivityAware {
                         result.success(null)
                     }
                 }
+                // -- WebviewCookieManager --
+                "getCookies" -> {
+                    val url = call.argument<String>("url")
+                    result.success(url?.let { android.webkit.CookieManager.getInstance().getCookie(it) })
+                }
+                "setCookies" -> {
+                    val url = call.argument<String>("url")
+                    val cookies = call.argument<List<String>>("cookies")
+                    if (url != null && cookies != null) {
+                        val cookieManager = android.webkit.CookieManager.getInstance()
+                        cookies.forEach { cookieManager.setCookie(url, it) }
+                        cookieManager.flush()
+                    }
+                    result.success(null)
+                }
                 "clearCookies" -> {
                     val cookieManager = android.webkit.CookieManager.getInstance()
                     cookieManager.removeAllCookies(null)
