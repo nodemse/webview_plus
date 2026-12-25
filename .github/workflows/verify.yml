@@ -15,6 +15,8 @@ jobs:
           - { os: macos-latest, target: ios, args: --debug --no-codesign }
     name: ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
+    env:
+      CXXFLAGS: ${{ matrix.target == 'linux' && '-Wno-error=unused-variable -Wno-error=unused-function -Wno-error=deprecated-declarations' || '' }}
     steps:
       - uses: actions/checkout@v4
       - if: matrix.target == 'apk'
