@@ -9,7 +9,8 @@ import 'package:flutter/services.dart';
 ///
 /// - Android : `CookieManager`.
 /// - iOS/macOS : `WKWebsiteDataStore.default()`.
-/// - Windows : nécessite qu'une Webview ait été créée depuis le lancement.
+/// - Windows : profil du dernier [WebViewEnvironment.create] (sinon le profil
+///   par défaut). Aucune Webview affichée n'est nécessaire.
 /// - Linux : contexte WebKit par défaut (sans `userDataFolder`).
 /// - Web : non disponible.
 class WebviewCookieManager {

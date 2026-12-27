@@ -492,6 +492,23 @@ std::map<int64_t, std::unique_ptr<WebViewPlusInstance>> g_instances;
 Microsoft::WRL::ComPtr<ICoreWebView2Profile2> g_default_profile;
 // Cookies du même profil, pour `WebviewCookieManager`.
 Microsoft::WRL::ComPtr<ICoreWebView2CookieManager> g_cookie_manager;
+// Lectures/écritures de cookies en attente de la première WebView2.
+std::vector<std::function<void()>> g_cookie_waiters;
+
+void CaptureCookieManager(ICoreWebView2* webview) {
+  if (g_cookie_manager || !webview) return;
+  Microsoft::WRL::ComPtr<ICoreWebView2_2> webview2;
+  if (SUCCEEDED(webview->QueryInterface(IID_PPV_ARGS(&webview2))) && webview2) {
+    webview2->get_CookieManager(g_cookie_manager.GetAddressOf());
+  }
+}
+
+// Sans gestionnaire (échec de création), les demandes répondent « aucun cookie ».
+void FlushCookieWaiters() {
+  auto waiters = std::move(g_cookie_waiters);
+  g_cookie_waiters.clear();
+  for (auto& waiter : waiters) waiter();
+}
 
 // Valeur mémorisée par `WebviewPlusController.setWebContentsDebuggingEnabled`
 // (voir le canal `plugins.noam.me/webview_plus_info`), appliquée à toutes
@@ -574,6 +591,7 @@ void CreateSpareController(HWND top_level, const std::wstring& folder) {
     auto abort_spare = []() {
       if (g_spare.hwnd) DestroyWindow(g_spare.hwnd);
       g_spare = SpareController();
+      FlushCookieWaiters();
     };
     if (!env) { abort_spare(); return; }
     g_spare.hwnd = CreateMessageWindow(top_level);
@@ -593,6 +611,8 @@ void CreateSpareController(HWND top_level, const std::wstring& folder) {
                 abort_spare();
                 return S_OK;
               }
+              CaptureCookieManager(wv.Get());
+              FlushCookieWaiters();
               // Un script trivial force le démarrage du processus de rendu
               // SANS navigation (donc sans entrée parasite dans l'historique).
               wv->ExecuteScript(
@@ -1026,12 +1046,8 @@ void WebViewPlusInstance::InitializeWebView2() {
               // Capture le profil par défaut (voir `g_default_profile`) dès
               // la première instance qui en obtient un, pour le compte de
               // `WebviewCacheManager`.
-              if (!g_cookie_manager) {
-                Microsoft::WRL::ComPtr<ICoreWebView2_2> webview2;
-                if (SUCCEEDED(webview_.As(&webview2)) && webview2) {
-                  webview2->get_CookieManager(g_cookie_manager.GetAddressOf());
-                }
-              }
+              CaptureCookieManager(webview_.Get());
+              FlushCookieWaiters();
               if (!g_default_profile) {
                 Microsoft::WRL::ComPtr<ICoreWebView2_13> webview13;
                 if (SUCCEEDED(webview_.As(&webview13)) && webview13) {
@@ -2901,7 +2917,6 @@ void HandleCookies(bool write, const EncodableValue* arguments,
       }
     }
   }
-  // Sans Webview créée depuis le lancement, les cookies sont inaccessibles
   if (!g_cookie_manager || url.empty()) {
     shared_result->Success();
     return;
@@ -3271,7 +3286,25 @@ void WebViewPlusPluginCApi::RegisterWithRegistrar(
                          COREWEBVIEW2_BROWSING_DATA_KINDS_CACHE_STORAGE),
                      shared_result);
         } else if (method == "getCookies" || method == "setCookies") {
-          HandleCookies(method == "setCookies", call.arguments(), shared_result);
+          const bool write = method == "setCookies";
+          const EncodableValue arguments =
+              call.arguments() ? *call.arguments() : EncodableValue();
+          auto run = [write, arguments, shared_result]() {
+            HandleCookies(write, &arguments, shared_result);
+          };
+          HWND top = registrar->GetView()
+                         ? registrar->GetView()->GetNativeWindow()
+                         : nullptr;
+          if (g_cookie_manager || !top || !EnsurePlatform()) {
+            run();
+          } else {
+            // Aucune WebView affichée depuis le lancement : la WebView de
+            // réserve, invisible, donne accès aux cookies du profil.
+            g_cookie_waiters.push_back(run);
+            g_last_prewarm_top = top;
+            CreateSpareController(top, g_last_prewarm_folder);
+            if (g_spare.ready) FlushCookieWaiters();
+          }
         } else if (method == "clearCookies") {
           clear_data(COREWEBVIEW2_BROWSING_DATA_KINDS_COOKIES, shared_result);
         } else if (method == "clearAllData") {

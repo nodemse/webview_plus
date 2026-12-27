@@ -1,3 +1,6 @@
+## 1.0.11
+- **Windows: `WebviewCookieManager` now works before any `WebviewWidget` is shown.** It uses the invisible spare WebView2, creating it on demand, instead of returning no cookies after an app restart.
+
 ## 1.0.10
 - **Windows: fix form POSTs losing their body (sign-in pages stuck loading).** Navigations are now cancelled and replayed only when `onNavigationRequest` is supplied, as announced in 1.0.8; the native side received the flag but never read it.
 - Fix static analysis warnings and apply `dart format`.
