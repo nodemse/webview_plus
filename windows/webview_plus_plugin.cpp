@@ -1211,7 +1211,10 @@ void WebViewPlusInstance::InitializeWebView2() {
 
                         // Preserve the redirect chain of a background load
                         // started before a widget could supply a policy callback.
-                        if (is_navigating_internally_ ||
+                        // Without a callback, never cancel: replaying through
+                        // Navigate() turns a form POST (sign-in) into a GET.
+                        if (!intercept_navigation_ ||
+                            is_navigating_internally_ ||
                             (has_navigation_id &&
                              initial_navigation_id_ == navigation_id)) {
                           is_navigating_internally_ = false;

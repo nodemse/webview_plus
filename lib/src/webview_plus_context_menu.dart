@@ -50,10 +50,10 @@ class ContextMenuItem {
   final Uint8List? icon;
 
   Map<String, dynamic> toMap() => <String, dynamic>{
-        'id': id,
-        'name': name,
-        if (icon != null) 'icon': icon,
-      };
+    'id': id,
+    'name': name,
+    if (icon != null) 'icon': icon,
+  };
 
   /// Dessine un [IconData] en PNG (carré de [size] pixels logiques, multiplié
   /// par [pixelRatio]) utilisable comme [icon].
@@ -85,10 +85,13 @@ class ContextMenuItem {
       canvas,
       Offset((px - painter.width) / 2, (px - painter.height) / 2),
     );
-    final ui.Image image =
-        await recorder.endRecording().toImage(px.ceil(), px.ceil());
-    final ByteData? data =
-        await image.toByteData(format: ui.ImageByteFormat.png);
+    final ui.Image image = await recorder.endRecording().toImage(
+      px.ceil(),
+      px.ceil(),
+    );
+    final ByteData? data = await image.toByteData(
+      format: ui.ImageByteFormat.png,
+    );
     image.dispose();
     return data!.buffer.asUint8List();
   }
@@ -102,9 +105,4 @@ class ContextMenuItem {
 /// l'entrée `android.R.id.*` correspondante de l'`ActionMode`, iOS bloque
 /// l'action via `canPerformAction(_:withSender:)`, Windows / Linux / macOS
 /// retirent l'entrée équivalente du menu du clic droit.
-enum DefaultContextMenuItem {
-  copy,
-  cut,
-  paste,
-  selectAll,
-}
+enum DefaultContextMenuItem { copy, cut, paste, selectAll }

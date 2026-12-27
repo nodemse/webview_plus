@@ -1,4 +1,5 @@
 import 'package:flutter/painting.dart' show Color;
+
 import 'webview_plus_settings.dart' show DesktopScrollbarThemeMode;
 
 /// Regroupe la configuration des barres de défilement sous Windows/macOS/Linux.
@@ -28,10 +29,10 @@ class DesktopScrollbarTheme {
 
   /// Sérialise l'objet pour l'envoi au canal natif (MethodChannel).
   Map<String, dynamic> toMap() => <String, dynamic>{
-        'themeMode': themeMode.name,
-        'trackColor': trackColor?.toARGB32(),
-        'thumbColor': thumbColor?.toARGB32(),
-        'thumbHoverColor': thumbHoverColor?.toARGB32(),
-        'width': width,
-      };
+    'themeMode': themeMode.name,
+    'trackColor': trackColor?.toARGB32(),
+    'thumbColor': thumbColor?.toARGB32(),
+    'thumbHoverColor': thumbHoverColor?.toARGB32(),
+    'width': width,
+  };
 }

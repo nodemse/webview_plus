@@ -1,3 +1,7 @@
+## 1.0.10
+- **Windows: fix form POSTs losing their body (sign-in pages stuck loading).** Navigations are now cancelled and replayed only when `onNavigationRequest` is supplied, as announced in 1.0.8; the native side received the flag but never read it.
+- Fix static analysis warnings and apply `dart format`.
+
 ## 1.0.9
 - New `WebviewCookieManager`: `getCookies(url)` returns the `Cookie` header (including `HttpOnly` cookies) and `setCookies(url, headers)` stores `Set-Cookie` headers. Android, iOS, macOS, Windows (after a webview was created) and Linux (default WebKit context).
 

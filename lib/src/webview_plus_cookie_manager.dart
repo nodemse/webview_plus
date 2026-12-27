@@ -15,13 +15,17 @@ import 'package:flutter/services.dart';
 class WebviewCookieManager {
   WebviewCookieManager._();
 
-  static const MethodChannel _channel = MethodChannel('plugins.noam.me/webview_plus_info');
+  static const MethodChannel _channel = MethodChannel(
+    'plugins.noam.me/webview_plus_info',
+  );
 
   /// Valeur de l'en-tête `Cookie` à envoyer à [url] (`a=1; b=2`), ou `null`
   /// s'il n'y a aucun cookie ou si la plateforme ne permet pas de les lire.
   static Future<String?> getCookies(String url) async {
     try {
-      final cookies = await _channel.invokeMethod<String>('getCookies', {'url': url});
+      final cookies = await _channel.invokeMethod<String>('getCookies', {
+        'url': url,
+      });
       return cookies == null || cookies.isEmpty ? null : cookies;
     } on MissingPluginException {
       return null;
@@ -29,9 +33,15 @@ class WebviewCookieManager {
   }
 
   /// Enregistre des en-têtes `Set-Cookie` reçus de [url] (cookies renouvelés).
-  static Future<void> setCookies(String url, List<String> setCookieHeaders) async {
+  static Future<void> setCookies(
+    String url,
+    List<String> setCookieHeaders,
+  ) async {
     try {
-      await _channel.invokeMethod<void>('setCookies', {'url': url, 'cookies': setCookieHeaders});
+      await _channel.invokeMethod<void>('setCookies', {
+        'url': url,
+        'cookies': setCookieHeaders,
+      });
     } on MissingPluginException {
       // Plateforme sans cette API : rien à faire
     }

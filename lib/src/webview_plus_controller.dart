@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+
 import 'package:flutter/foundation.dart' show VoidCallback, debugPrint;
 import 'package:flutter/services.dart';
 
@@ -104,7 +105,10 @@ typedef WebviewNotificationCallback = FutureOr<bool> Function(
   required bool silent,
 });
 
-typedef NavigationRequestCallback = FutureOr<bool> Function(WebviewPlusController controller, Uri uri);
+typedef NavigationRequestCallback = FutureOr<bool> Function(
+  WebviewPlusController controller,
+  Uri uri,
+);
 
 /// Handles a macOS web notification. A null title asks the host to remove it.
 typedef WebviewMacOSNotificationCallback = FutureOr<bool> Function(
@@ -127,13 +131,21 @@ typedef WebviewMacOSMediaPermissionCallback = FutureOr<bool?> Function(
 
 /// Callback appelé lorsque du JavaScript envoie un message via
 /// `WebviewPlusChannel.postMessage(...)`.
-typedef WebviewMessageCallback = void Function(WebviewPlusController controller, String message);
+typedef WebviewMessageCallback = void Function(
+  WebviewPlusController controller,
+  String message,
+);
 
 /// Callback appelé au début / à la fin du chargement d'une page.
-typedef WebviewLoadCallback = void Function(WebviewPlusController controller, Uri uri);
+typedef WebviewLoadCallback = void Function(
+  WebviewPlusController controller,
+  Uri uri,
+);
 
 /// Callback appelé avec un controller
-typedef WebviewControllerCallback = void Function(WebviewPlusController controller);
+typedef WebviewControllerCallback = void Function(
+  WebviewPlusController controller,
+);
 
 /// Callback appelé lorsque le curseur système à afficher au-dessus de la
 /// Webview change (Windows uniquement, mode composition). [cursorKind] est
@@ -187,7 +199,8 @@ typedef JavaScriptHandlerCallback = FutureOr<dynamic> Function(
 /// un typedef restreint à ce dernier, ce callback ne serait jamais déclenché
 /// sur Web.
 typedef WebviewCreatedCallback = void Function(
-    WebviewPlusController controller);
+  WebviewPlusController controller,
+);
 
 /// Callback appelé lorsque toutes les polices de la page ont fini de
 /// charger (`document.fonts.ready`, voir la spécification CSS Font
@@ -226,7 +239,9 @@ typedef WebviewLoadResourceCallback = Future<String?> Function(
 class WebviewBaseController implements WebviewPlusController {
   WebviewBaseController._(this._channel);
 
-  static const MethodChannel _infoChannel = MethodChannel('plugins.noam.me/webview_plus_info');
+  static const MethodChannel _infoChannel = MethodChannel(
+    'plugins.noam.me/webview_plus_info',
+  );
 
   /// Active ou désactive l'inspection distante (Chrome DevTools / Safari
   /// Web Inspector) pour **toutes** les Webviews de l'application,
@@ -248,12 +263,13 @@ class WebviewBaseController implements WebviewPlusController {
   ///   possible).
   /// - Linux : sans effet (WebKitGTK expose l'inspecteur via
   ///   [WebviewSettings.isInspectable] uniquement).
-  static Future<void> setWebContentsDebuggingEnabled([bool enabled = true]) async {
+  static Future<void> setWebContentsDebuggingEnabled([
+    bool enabled = true,
+  ]) async {
     try {
-      await _infoChannel.invokeMethod<void>(
-        'setWebContentsDebuggingEnabled',
-        {'enabled': enabled},
-      );
+      await _infoChannel.invokeMethod<void>('setWebContentsDebuggingEnabled', {
+        'enabled': enabled,
+      });
     } on MissingPluginException {
       // Plateforme ne supportant pas encore cet appel : no-op silencieux.
     }
@@ -400,8 +416,11 @@ class WebviewBaseController implements WebviewPlusController {
 
       case 'onNotificationPermissionRequested':
         final origin = Uri.tryParse(call.arguments as String);
-        if (origin == null || origin.host.isEmpty ||
-            (origin.scheme != 'https' && origin.scheme != 'http')) return null;
+        if (origin == null ||
+            origin.host.isEmpty ||
+            (origin.scheme != 'https' && origin.scheme != 'http')) {
+          return null;
+        }
         return await _onNotificationPermissionRequested?.call(origin);
 
       case 'onLinuxPermissionRequested':
@@ -414,7 +433,10 @@ class WebviewBaseController implements WebviewPlusController {
           if (origin != null &&
               origin.hasAuthority &&
               resources.every((resource) => resource is String)) {
-            return await _onLinuxPermissionRequested?.call(origin, resources.cast<String>());
+            return await _onLinuxPermissionRequested?.call(
+              origin,
+              resources.cast<String>(),
+            );
           }
         }
         return null;
@@ -445,7 +467,10 @@ class WebviewBaseController implements WebviewPlusController {
               origin.hasAuthority &&
               devices.isNotEmpty &&
               devices.length == resources.length) {
-            return await _onMacOSMediaPermissionRequested?.call(origin, devices);
+            return await _onMacOSMediaPermissionRequested?.call(
+              origin,
+              devices,
+            );
           }
         }
         return null;
@@ -474,19 +499,33 @@ class WebviewBaseController implements WebviewPlusController {
         // `onReceivedError` (historique) et `onLoadError` reçoivent le même
         // événement : une erreur de chargement du document principal.
         _onReceivedError?.call(this, errUrl, errCode, errMessage);
-        _onLoadError?.call(this, Uri.tryParse(errUrl) ?? Uri(), errCode, errMessage);
+        _onLoadError?.call(
+          this,
+          Uri.tryParse(errUrl) ?? Uri(),
+          errCode,
+          errMessage,
+        );
         return null;
 
       case 'onContentLoading':
-        _onContentLoading?.call(this, Uri.tryParse(call.arguments as String? ?? '') ?? Uri());
+        _onContentLoading?.call(
+          this,
+          Uri.tryParse(call.arguments as String? ?? '') ?? Uri(),
+        );
         return null;
 
       case 'onPageCommitVisible':
-        _onPageCommitVisible?.call(this, Uri.tryParse(call.arguments as String? ?? '') ?? Uri());
+        _onPageCommitVisible?.call(
+          this,
+          Uri.tryParse(call.arguments as String? ?? '') ?? Uri(),
+        );
         return null;
 
       case 'onProgressChanged':
-        final int progress = ((call.arguments as num?)?.toInt() ?? 0).clamp(0, 100);
+        final int progress = ((call.arguments as num?)?.toInt() ?? 0).clamp(
+          0,
+          100,
+        );
         _onProgressChanged?.call(this, progress);
         return null;
 
@@ -499,8 +538,12 @@ class WebviewBaseController implements WebviewPlusController {
         return null;
 
       case 'onTextureSize':
-        final Map<dynamic, dynamic> sz = call.arguments as Map<dynamic, dynamic>;
-        _onTextureSize?.call((sz['width'] as num).toInt(), (sz['height'] as num).toInt());
+        final Map<dynamic, dynamic> sz =
+            call.arguments as Map<dynamic, dynamic>;
+        _onTextureSize?.call(
+          (sz['width'] as num).toInt(),
+          (sz['height'] as num).toInt(),
+        );
         return null;
 
       case 'onCursorChanged':
@@ -520,7 +563,7 @@ class WebviewBaseController implements WebviewPlusController {
         }
         _onFontsIsLoaded?.call(this, families);
         return null;
-      
+
       case 'onLoadResource':
         // Contrat identique sur toutes les plateformes : {url, data(base64)}
         // -> renvoie `null` (ressource inchangée) ou les octets de
@@ -533,7 +576,9 @@ class WebviewBaseController implements WebviewPlusController {
         try {
           return await callback(this, resourceUrl, base64Decode(base64Data));
         } catch (e) {
-          debugPrint('[webview_plus] onLoadResource a échoué pour $resourceUrl : $e');
+          debugPrint(
+            '[webview_plus] onLoadResource a échoué pour $resourceUrl : $e',
+          );
           return null; // en cas d'erreur, la ressource d'origine est servie
         }
 
@@ -555,7 +600,8 @@ class WebviewBaseController implements WebviewPlusController {
         if (handler == null) {
           throw PlatformException(
             code: 'NO_HANDLER',
-            message: 'Aucun handler JavaScript nommé "$handlerName" '
+            message:
+                'Aucun handler JavaScript nommé "$handlerName" '
                 "n'a été enregistré côté Dart (addJavaScriptHandler).",
           );
         }
@@ -568,7 +614,9 @@ class WebviewBaseController implements WebviewPlusController {
         return await handler(args);
 
       default:
-        throw MissingPluginException('Méthode non gérée côté Dart : ${call.method}');
+        throw MissingPluginException(
+          'Méthode non gérée côté Dart : ${call.method}',
+        );
     }
   }
 
@@ -584,7 +632,9 @@ class WebviewBaseController implements WebviewPlusController {
   /// Exemple : `controller.loadFlutterAsset('assets/index.html');`
   @override
   Future<void> loadFlutterAsset(String assetPath) {
-    return _channel.invokeMethod<void>('loadFlutterAsset', {'assetPath': assetPath});
+    return _channel.invokeMethod<void>('loadFlutterAsset', {
+      'assetPath': assetPath,
+    });
   }
 
   /// Charge un fichier n'importe où sur le disque via un chemin absolu.
@@ -598,7 +648,10 @@ class WebviewBaseController implements WebviewPlusController {
   /// Charge une chaîne HTML brute directement.
   @override
   Future<void> loadHtmlString(String html, {String? baseUrl}) {
-    return _channel.invokeMethod<void>('loadHtmlString', {'html': html, 'baseUrl': baseUrl});
+    return _channel.invokeMethod<void>('loadHtmlString', {
+      'html': html,
+      'baseUrl': baseUrl,
+    });
   }
 
   @override
@@ -649,12 +702,16 @@ class WebviewBaseController implements WebviewPlusController {
 
   @override
   Future<void> injectJavascriptFileFromUrl(String urlFile) {
-    return _channel.invokeMethod<void>('injectJavascriptFileFromUrl', {'url': urlFile});
+    return _channel.invokeMethod<void>('injectJavascriptFileFromUrl', {
+      'url': urlFile,
+    });
   }
 
   @override
   Future<void> injectJavascriptFileFromAsset(String assetFilePath) {
-    return _channel.invokeMethod<void>('injectJavascriptFileFromAsset', {'assetFilePath': assetFilePath});
+    return _channel.invokeMethod<void>('injectJavascriptFileFromAsset', {
+      'assetFilePath': assetFilePath,
+    });
   }
 
   @override
@@ -664,12 +721,16 @@ class WebviewBaseController implements WebviewPlusController {
 
   @override
   Future<void> injectCSSFileFromUrl(String urlFile) {
-    return _channel.invokeMethod<void>('injectCSSFileFromUrl', {'url': urlFile});
+    return _channel.invokeMethod<void>('injectCSSFileFromUrl', {
+      'url': urlFile,
+    });
   }
 
   @override
   Future<void> injectCSSFileFromAsset(String assetFilePath) {
-    return _channel.invokeMethod<void>('injectCSSFileFromAsset', {'assetFilePath': assetFilePath});
+    return _channel.invokeMethod<void>('injectCSSFileFromAsset', {
+      'assetFilePath': assetFilePath,
+    });
   }
 
   /// Donne le focus au widget Webview côté Flutter. Renseigné par

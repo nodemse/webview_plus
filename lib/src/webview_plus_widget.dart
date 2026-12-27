@@ -1,4 +1,5 @@
 import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
@@ -6,6 +7,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:webview_plus/src/webview_plus_environment.dart';
 import 'package:webview_plus/src/webview_plus_desktop_scrollbar_theme.dart';
+
 import 'webview_plus_context_menu.dart';
 import 'webview_plus_controller.dart';
 import 'webview_plus_initial_data.dart';
@@ -14,7 +16,9 @@ import 'webview_plus_linux_view.dart';
 import 'webview_plus_preloader.dart';
 import 'webview_plus_settings.dart';
 import 'webview_plus_windows_notification.dart';
-import 'webview_plus_web.dart' if (dart.library.io) 'webview_plus_web_stub.dart' as web_impl;
+import 'webview_plus_web.dart'
+    if (dart.library.io) 'webview_plus_web_stub.dart'
+    as web_impl;
 
 part 'webview_plus_windows_view.dart';
 part 'webview_plus_macos_view.dart';
@@ -27,8 +31,9 @@ const int _kTertiaryMouseButton = 4;
 
 /// Decides a site's notification permission. Return `null` to leave
 /// the decision to the browser or keep it undecided.
-typedef WebviewNotificationPermissionCallback =
-    FutureOr<bool?> Function(Uri origin);
+typedef WebviewNotificationPermissionCallback = FutureOr<bool?> Function(
+  Uri origin,
+);
 
 /// Widget affichant une Webview 100% native dans l'arbre Flutter.
 class WebviewWidget extends StatefulWidget {
@@ -69,14 +74,14 @@ class WebviewWidget extends StatefulWidget {
     this.filterQuality = FilterQuality.none,
     this.contextMenuItems = const <ContextMenuItem>[],
   }) : assert(
-          (initialUrl != null ? 1 : 0) +
-                  (initialAsset != null ? 1 : 0) +
-                  (initialFile != null ? 1 : 0) +
-                  (initialData != null ? 1 : 0) <=
-              1,
-          'Un seul type de source initiale peut être fourni parmi '
-          'initialUrl, initialAsset, initialFile et initialData.',
-        );
+         (initialUrl != null ? 1 : 0) +
+                 (initialAsset != null ? 1 : 0) +
+                 (initialFile != null ? 1 : 0) +
+                 (initialData != null ? 1 : 0) <=
+             1,
+         'Un seul type de source initiale peut être fourni parmi '
+         'initialUrl, initialAsset, initialFile et initialData.',
+       );
 
   /// Reconnaisseurs de gestes de la vue native (Android).
   ///
@@ -127,6 +132,7 @@ class WebviewWidget extends StatefulWidget {
   final WebviewLoadCallback? onLoadStart;
   final WebviewLoadCallback? onLoadStop;
   final WebviewLoadCallback? onDOMContentLoaded;
+
   /// Historique : identique à [onLoadError] mais avec l'URL en `String`.
   final WebviewErrorCallback? onReceivedError;
 
@@ -162,6 +168,7 @@ class WebviewWidget extends StatefulWidget {
   /// WebView2 handles notifications by default. Set the callback when creating
   /// the widget to intercept notifications if the runtime supports the API.
   final WebviewWindowsNotificationCallback? onWindowsNotificationReceived;
+
   /// Handles notifications displayed by a macOS WKWebView while attached.
   /// For a retained browser, set its callback on [macOSView] to also receive
   /// notifications before attachment and between viewports.
@@ -169,7 +176,8 @@ class WebviewWidget extends StatefulWidget {
 
   /// Optional notification permission handler on Windows and macOS.
   /// On macOS, supply a notification callback to enable the bridge.
-  final WebviewNotificationPermissionCallback? onNotificationPermissionRequested;
+  final WebviewNotificationPermissionCallback?
+  onNotificationPermissionRequested;
 
   /// Optionally handles camera and microphone requests from the main frame on macOS 12+.
   final WebviewMacOSMediaPermissionCallback? onMacOSMediaPermissionRequested;
@@ -196,9 +204,14 @@ class WebviewWidget extends StatefulWidget {
   State<WebviewWidget> createState() => _WebviewWidgetState();
 }
 
-class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserver {
-  static const MethodChannel _globalWindowsChannel = MethodChannel('plugins.noam.me/webview_plus_windows');
-  static const MethodChannel _globalLinuxChannel = MethodChannel('plugins.noam.me/webview_plus_linux');
+class _WebviewWidgetState extends State<WebviewWidget>
+    with WidgetsBindingObserver {
+  static const MethodChannel _globalWindowsChannel = MethodChannel(
+    'plugins.noam.me/webview_plus_windows',
+  );
+  static const MethodChannel _globalLinuxChannel = MethodChannel(
+    'plugins.noam.me/webview_plus_linux',
+  );
 
   // -- Détection du SDK Android (pour choisir le mode de composition) ----
   //
@@ -210,7 +223,9 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
   // rame). Il nécessite cependant l'API 23+. Le résultat est mis en cache
   // au niveau du process : un seul appel de canal pour toute l'app, quel
   // que soit le nombre d'instances de WebviewWidget créées.
-  static const MethodChannel _globalInfoChannel = MethodChannel('plugins.noam.me/webview_plus_info');
+  static const MethodChannel _globalInfoChannel = MethodChannel(
+    'plugins.noam.me/webview_plus_info',
+  );
   static int? _cachedAndroidSdkInt;
 
   static Future<int> _getAndroidSdkInt() async {
@@ -236,8 +251,8 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
   int? _androidSdkInt = _cachedAndroidSdkInt;
 
   /// Par défaut sur Android : la Webview prend tout de suite chaque geste (voir [WebviewWidget.gestureRecognizers]).
-  static final Set<Factory<OneSequenceGestureRecognizer>> _kEagerGestureRecognizers =
-      <Factory<OneSequenceGestureRecognizer>>{
+  static final Set<Factory<OneSequenceGestureRecognizer>>
+  _kEagerGestureRecognizers = <Factory<OneSequenceGestureRecognizer>>{
     Factory<OneSequenceGestureRecognizer>(() => EagerGestureRecognizer()),
   };
 
@@ -293,12 +308,11 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
   bool _linuxTickerEnabled = true;
   bool _linuxHasRect = false;
   bool? _linuxSentVisible;
-  Rect? _linuxLastRect;
   int? _linuxFlutterViewId;
 
   // `true` dès que la création Windows a été lancée une première fois (voir
   // `didChangeDependencies`, qui a besoin du `Theme` ambiant pour résoudre
-  // les couleurs de scrollbar en mode `auto` et ne peut donc pas se faire 
+  // les couleurs de scrollbar en mode `auto` et ne peut donc pas se faire
   // dans `initState`, où `context` n'a pas encore ses dépendances).
   bool _windowsInitScheduled = false;
 
@@ -380,13 +394,17 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
     final controller = WebviewBaseController.init(
       id,
       onNavigationRequest: widget.onNavigationRequest,
-      onNotificationPermissionRequested: !kIsWeb && defaultTargetPlatform == TargetPlatform.macOS
+      onNotificationPermissionRequested:
+          !kIsWeb && defaultTargetPlatform == TargetPlatform.macOS
           ? (origin) => widget.onNotificationPermissionRequested?.call(origin)
           : null,
       onMacOSNotificationReceived:
-          widget.macOSView?.onNotificationReceived ?? widget.onMacOSNotificationReceived,
-      onMacOSMediaPermissionRequested: !kIsWeb && defaultTargetPlatform == TargetPlatform.macOS
-          ? (origin, devices) => widget.onMacOSMediaPermissionRequested?.call(origin, devices)
+          widget.macOSView?.onNotificationReceived ??
+          widget.onMacOSNotificationReceived,
+      onMacOSMediaPermissionRequested:
+          !kIsWeb && defaultTargetPlatform == TargetPlatform.macOS
+          ? (origin, devices) =>
+                widget.onMacOSMediaPermissionRequested?.call(origin, devices)
           : null,
       onMessageReceived: widget.onMessageReceived,
       onLoadStart: widget.onLoadStart,
@@ -429,8 +447,9 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
     WidgetsBinding.instance.addObserver(this);
     if (!kIsWeb && defaultTargetPlatform == TargetPlatform.linux) {
       HardwareKeyboard.instance.addHandler(_onLinuxHardwareKey);
-      GestureBinding.instance.pointerRouter
-          .addGlobalRoute(_onLinuxGlobalPointer);
+      GestureBinding.instance.pointerRouter.addGlobalRoute(
+        _onLinuxGlobalPointer,
+      );
     }
     // Filet de sécurité : si aucun événement de premier rendu n'arrive
     // (page très lente, plateforme sans onPageCommitVisible), le rideau
@@ -463,8 +482,7 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
       } else if (_windowsReady) {
         _pushWindowsScrollbarTheme();
       }
-    } 
-    else if (defaultTargetPlatform == TargetPlatform.linux) {
+    } else if (defaultTargetPlatform == TargetPlatform.linux) {
       // Dépendance à `TickerMode` : ce callback est rappelé quand la page est
       // recouverte / redevient visible.
       final bool tickerEnabled = TickerMode.valuesOf(context).enabled;
@@ -486,10 +504,9 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
     final bool visible = _linuxTickerEnabled && _linuxHasRect;
     if (_linuxSentVisible == visible) return;
     _linuxSentVisible = visible;
-    _globalLinuxChannel.invokeMethod('setVisible', {
-      'viewId': viewId,
-      'visible': visible,
-    }).catchError((_) {});
+    _globalLinuxChannel
+        .invokeMethod('setVisible', {'viewId': viewId, 'visible': visible})
+        .catchError((_) {});
   }
 
   /// Clic dans Flutter en dehors de la Webview : le clavier doit retourner à
@@ -529,7 +546,8 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
     if (viewId == null || !_linuxReady || !_linuxEmbedded) return false;
     if (!_linuxTickerEnabled || !_linuxHasRect) return false;
     final keyboard = HardwareKeyboard.instance;
-    final bool devTools = event.logicalKey == LogicalKeyboardKey.f12 ||
+    final bool devTools =
+        event.logicalKey == LogicalKeyboardKey.f12 ||
         (event.logicalKey == LogicalKeyboardKey.keyI &&
             keyboard.isControlPressed &&
             keyboard.isShiftPressed);
@@ -545,7 +563,8 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
   /// En mode `auto`, dérive les couleurs du `Theme` Flutter ambiant.
   Map<String, dynamic>? _resolveDesktopScrollbarTheme() {
     final settings = widget.initialSettings;
-    final scrollbarTheme = settings.windowsScrollbarTheme; // Utilisation de l'objet encapsulé
+    final scrollbarTheme =
+        settings.windowsScrollbarTheme; // Utilisation de l'objet encapsulé
 
     if (settings.hideNativeScrollbars) {
       return const <String, dynamic>{'mode': 'hidden'};
@@ -589,17 +608,19 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
     ColorScheme? colorScheme,
   }) {
     final bool isDark = brightness == Brightness.dark;
-    
-    final Color track = colorScheme?.surface ??
+
+    final Color track =
+        colorScheme?.surface ??
         (isDark ? const Color(0xFF1E1E1E) : const Color(0xFFF0F0F0));
-        
+
     final Color thumb = colorScheme != null
         ? colorScheme.onSurface.withValues(alpha: 0.4)
         : (isDark ? const Color(0x66FFFFFF) : const Color(0x66000000));
-        
-    final Color thumbHover = colorScheme?.primary ??
+
+    final Color thumbHover =
+        colorScheme?.primary ??
         (isDark ? const Color(0xFF9E9E9E) : const Color(0xFF757575));
-        
+
     return <String, dynamic>{
       'mode': isDark ? 'dark' : 'light',
       'trackColor': track.toARGB32(),
@@ -713,7 +734,8 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
         widget.onWindowsNotificationReceived != null) {
       _windowsNotifications = WindowsNotificationHandler(
         id,
-        (notification) => widget.onWindowsNotificationReceived?.call(notification) ?? false,
+        (notification) =>
+            widget.onWindowsNotificationReceived?.call(notification) ?? false,
       );
     }
     if (widget.onNotificationPermissionRequested != null) {
@@ -735,14 +757,14 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
         'hasNotificationPermissionCallback': _windowsPermissions != null,
         'userDataFolder': widget.webViewEnvironment?.settings?.userDataFolder,
         'scrollbarTheme': _resolveDesktopScrollbarTheme(),
-        'contextMenuItems':
-            widget.contextMenuItems.map((e) => e.toMap()).toList(),
+        'contextMenuItems': widget.contextMenuItems
+            .map((e) => e.toMap())
+            .toList(),
       };
       final int? textureId;
       if (view == null) {
-        final response = await _globalWindowsChannel.invokeMapMethod<String, Object?>(
-          'create', options,
-        );
+        final response = await _globalWindowsChannel
+            .invokeMapMethod<String, Object?>('create', options);
         textureId = response?['textureId'] as int?;
       } else {
         final texture = view._attach(this, options);
@@ -811,8 +833,9 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
         // WebKitGTK respecte les mêmes pseudo-éléments `::-webkit-scrollbar*`
         // que Windows/macOS : on réutilise donc la même résolution de thème.
         'scrollbarTheme': _resolveDesktopScrollbarTheme(),
-        'contextMenuItems':
-            widget.contextMenuItems.map((e) => e.toMap()).toList(),
+        'contextMenuItems': widget.contextMenuItems
+            .map((e) => e.toMap())
+            .toList(),
       };
       final pending = widget.linuxView != null
           ? widget.linuxView!.attach(parameters)
@@ -820,13 +843,15 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
       // Capture this widget's lease before another attach can increment it.
       _linuxAttachment = widget.linuxView?.attachment;
       final dynamic result = await pending;
-      final Map<dynamic, dynamic> response =
-          Map<dynamic, dynamic>.from(result as Map);
+      final Map<dynamic, dynamic> response = Map<dynamic, dynamic>.from(
+        result as Map,
+      );
       final bool embedded = response['embedded'] == true;
       final textureId = embedded ? null : response['textureId'] as int?;
 
       final controller =
-          widget.linuxView?.controller ?? _makeController(id, contextMenuItems: widget.contextMenuItems);
+          widget.linuxView?.controller ??
+          _makeController(id, contextMenuItems: widget.contextMenuItems);
 
       if (!mounted) {
         // Le widget a été démonté pendant la création native : `dispose()`
@@ -834,7 +859,11 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
         // côté C++). Sans cet appel, la fenêtre hôte hors écran resterait
         // vivante (capture + rendu en tâche de fond) jusqu'à la fermeture.
         if (widget.linuxView == null) {
-          unawaited(_globalLinuxChannel.invokeMethod('dispose', {'viewId': id}).catchError((_) {}));
+          unawaited(
+            _globalLinuxChannel
+                .invokeMethod('dispose', {'viewId': id})
+                .catchError((_) {}),
+          );
         }
         return;
       }
@@ -843,7 +872,9 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
         _linuxTextureId = textureId;
         _linuxReady = embedded || textureId != null;
       });
-      _linuxFocusHandler = () { if (mounted) _linuxFocusNode.requestFocus(); };
+      _linuxFocusHandler = () {
+        if (mounted) _linuxFocusNode.requestFocus();
+      };
       controller.focusRequestHandler = _linuxFocusHandler;
       _handleControllerCreated(controller);
       if (widget.linuxView != null) _showContent();
@@ -862,7 +893,6 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
   void _reportLinuxEmbeddedRect(Rect rect) {
     final viewId = _linuxViewId;
     if (viewId == null || !_linuxReady || !_linuxEmbedded) return;
-    _linuxLastRect = rect;
     _globalLinuxChannel.invokeMethod('setRect', {
       'viewId': viewId,
       'x': rect.left,
@@ -1021,7 +1051,7 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
         return SystemMouseCursors.wait;
       case 'precise':
         return SystemMouseCursors.precise;
-      
+
       // Redimensionnement Horizontal (Bords Gauche et Droit sous Windows)
       case 'resizeLeftRight':
       case 'resizeLeft':
@@ -1059,7 +1089,9 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
 
   void _reportWindowsSizeNow(Size size) {
     final viewId = _windowsViewId;
-    if (viewId == null || !_windowsReady || !size.isFinite || size.isEmpty) return;
+    if (viewId == null || !_windowsReady || !size.isFinite || size.isEmpty) {
+      return;
+    }
     final double scale = View.of(context).devicePixelRatio;
     if (_windowsLastSentSize == size && _windowsLastSentScale == scale) return;
     _windowsLastSentSize = size;
@@ -1327,7 +1359,8 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
   @override
   Widget build(BuildContext context) {
     // On extrait la couleur d'arrière-plan par défaut pour l'appliquer à toutes les plateformes
-    final Color backgroundColor = widget.initialSettings.initialBackgroundColor ?? Colors.transparent;
+    final Color backgroundColor =
+        widget.initialSettings.initialBackgroundColor ?? Colors.transparent;
 
     if (kIsWeb) {
       // Construit la vue une seule fois : voir le commentaire sur
@@ -1363,10 +1396,7 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
             widget.onProgressChanged?.call(controller, progress),
         onControllerCreated: _handleControllerCreated,
       );
-      return Container(
-        color: backgroundColor,
-        child: _webViewWidget,
-      );
+      return Container(color: backgroundColor, child: _webViewWidget);
     }
 
     final bool supportsContextMenuItems = _supportsContextMenuItems;
@@ -1382,19 +1412,25 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
       'hasLoadResourceCallback': widget.onLoadResource != null,
       if (defaultTargetPlatform == TargetPlatform.macOS)
         'handlesMacOSNotifications': widget.onMacOSNotificationReceived != null,
-        'handlesMacOSMediaPermission': widget.onMacOSMediaPermissionRequested != null,
+      'handlesMacOSMediaPermission':
+          widget.onMacOSMediaPermissionRequested != null,
       if (defaultTargetPlatform == TargetPlatform.android)
         'preloadKey': WebviewPlusPreloader.preloadKeyFor(
-        initialUrl: widget.initialUrl,
-        initialAsset: widget.initialAsset,
-        initialFile: widget.initialFile,
-        initialData: widget.initialData,
-        initialCss: widget.initialCss,
-        initialSettings: widget.initialSettings,
-        contextMenuItems: supportsContextMenuItems ? widget.contextMenuItems : const <ContextMenuItem>[],
-        hasLoadResourceCallback: widget.onLoadResource != null,
-      ),
-      if (supportsContextMenuItems) 'contextMenuItems': widget.contextMenuItems.map((e) => e.toMap()).toList(),
+          initialUrl: widget.initialUrl,
+          initialAsset: widget.initialAsset,
+          initialFile: widget.initialFile,
+          initialData: widget.initialData,
+          initialCss: widget.initialCss,
+          initialSettings: widget.initialSettings,
+          contextMenuItems: supportsContextMenuItems
+              ? widget.contextMenuItems
+              : const <ContextMenuItem>[],
+          hasLoadResourceCallback: widget.onLoadResource != null,
+        ),
+      if (supportsContextMenuItems)
+        'contextMenuItems': widget.contextMenuItems
+            .map((e) => e.toMap())
+            .toList(),
     };
 
     Widget platformWidget;
@@ -1404,7 +1440,8 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
         final int effectiveSdkInt = _androidSdkInt ?? 23;
         final bool canUseSurfaceComposition = effectiveSdkInt >= 23;
 
-        AndroidPlatformViewType chosenType = widget.initialSettings.androidPlatformViewType;
+        AndroidPlatformViewType chosenType =
+            widget.initialSettings.androidPlatformViewType;
 
         // `auto` choisit TLHC (surfaceComposition) sur API 23+, sinon virtualDisplay.
         // TLHC ne dépend pas de HCPP, donc évite les plantages sur certains appareils.
@@ -1414,14 +1451,17 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
               : AndroidPlatformViewType.virtualDisplay;
         }
 
-        if (chosenType == AndroidPlatformViewType.surfaceComposition && !canUseSurfaceComposition) {
+        if (chosenType == AndroidPlatformViewType.surfaceComposition &&
+            !canUseSurfaceComposition) {
           chosenType = AndroidPlatformViewType.hybridComposition;
         }
 
         switch (chosenType) {
           case AndroidPlatformViewType.auto:
             // Déjà résolu ci-dessus, ne devrait jamais arriver ici.
-            throw StateError('AndroidPlatformViewType.auto should have been resolved');
+            throw StateError(
+              'AndroidPlatformViewType.auto should have been resolved',
+            );
           case AndroidPlatformViewType.surfaceComposition:
             platformWidget = PlatformViewLink(
               viewType: _kViewType,
@@ -1434,13 +1474,14 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
               },
               onCreatePlatformView: (params) {
                 return PlatformViewsService.initSurfaceAndroidView(
-                  id: params.id,
-                  viewType: _kViewType,
-                  layoutDirection: widget.layoutDirection ?? TextDirection.ltr,
-                  creationParams: creationParams,
-                  creationParamsCodec: const StandardMessageCodec(),
-                  onFocus: () => params.onFocusChanged(true),
-                )
+                    id: params.id,
+                    viewType: _kViewType,
+                    layoutDirection:
+                        widget.layoutDirection ?? TextDirection.ltr,
+                    creationParams: creationParams,
+                    creationParamsCodec: const StandardMessageCodec(),
+                    onFocus: () => params.onFocusChanged(true),
+                  )
                   ..addOnPlatformViewCreatedListener((id) {
                     params.onPlatformViewCreated(id);
                     _onPlatformViewCreated(id);
@@ -1462,13 +1503,14 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
               },
               onCreatePlatformView: (params) {
                 return PlatformViewsService.initExpensiveAndroidView(
-                  id: params.id,
-                  viewType: _kViewType,
-                  layoutDirection: widget.layoutDirection ?? TextDirection.ltr,
-                  creationParams: creationParams,
-                  creationParamsCodec: const StandardMessageCodec(),
-                  onFocus: () => params.onFocusChanged(true),
-                )
+                    id: params.id,
+                    viewType: _kViewType,
+                    layoutDirection:
+                        widget.layoutDirection ?? TextDirection.ltr,
+                    creationParams: creationParams,
+                    creationParamsCodec: const StandardMessageCodec(),
+                    onFocus: () => params.onFocusChanged(true),
+                  )
                   ..addOnPlatformViewCreatedListener((id) {
                     params.onPlatformViewCreated(id);
                     _onPlatformViewCreated(id);
@@ -1581,7 +1623,9 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
           creationParams: {'macOSSessionId': view._id},
           creationParamsCodec: const StandardMessageCodec(),
           onPlatformViewCreated: (_) {
-            if (mounted && identical(view._owner, this) && view._closing == null) {
+            if (mounted &&
+                identical(view._owner, this) &&
+                view._closing == null) {
               _handleControllerCreated(_macOSController!);
             }
           },
@@ -1621,21 +1665,29 @@ class _WebviewWidgetState extends State<WebviewWidget> with WidgetsBindingObserv
     WidgetsBinding.instance.removeObserver(this);
     if (!kIsWeb && defaultTargetPlatform == TargetPlatform.linux) {
       HardwareKeyboard.instance.removeHandler(_onLinuxHardwareKey);
-      GestureBinding.instance.pointerRouter
-          .removeGlobalRoute(_onLinuxGlobalPointer);
+      GestureBinding.instance.pointerRouter.removeGlobalRoute(
+        _onLinuxGlobalPointer,
+      );
     }
     _windowsNotifications?.dispose();
     if (_attachedWindowsView case final view?) {
       _windowsController?.detachWindowsViewport();
-      unawaited(view._detach(this).catchError((Object error) {
-        debugPrint('[webview_plus] Could not hide the Windows browser: $error');
-      }));
+      unawaited(
+        view._detach(this).catchError((Object error) {
+          debugPrint(
+            '[webview_plus] Could not hide the Windows browser: $error',
+          );
+        }),
+      );
     } else if (_windowsViewId != null && widget.windowsView == null) {
       _globalWindowsChannel.invokeMethod('dispose', {'viewId': _windowsViewId});
     }
     if (_linuxViewId != null) {
       if (widget.linuxView != null) {
-        if (identical(widget.linuxView!.controller.focusRequestHandler, _linuxFocusHandler)) {
+        if (identical(
+          widget.linuxView!.controller.focusRequestHandler,
+          _linuxFocusHandler,
+        )) {
           widget.linuxView!.controller.focusRequestHandler = null;
         }
         unawaited(widget.linuxView!.park(_linuxAttachment));

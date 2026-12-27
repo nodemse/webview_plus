@@ -27,5 +27,4 @@ export 'src/webview_plus_controller.dart'
         WebviewMacOSMediaDevice,
         WebviewMacOSMediaPermissionCallback;
 
-
 export 'src/webview_plus_linux_view.dart';

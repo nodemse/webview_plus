@@ -18,7 +18,9 @@ import 'package:flutter/services.dart';
 class WebviewCacheManager {
   WebviewCacheManager._();
 
-  static const MethodChannel _channel = MethodChannel('plugins.noam.me/webview_plus_info');
+  static const MethodChannel _channel = MethodChannel(
+    'plugins.noam.me/webview_plus_info',
+  );
 
   /// Vide uniquement le cache HTTP (ressources réseau : images, scripts,
   /// feuilles de style, réponses `fetch`/XHR mises en cache...). Les

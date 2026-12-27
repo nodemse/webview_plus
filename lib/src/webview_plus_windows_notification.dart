@@ -4,8 +4,9 @@ import 'package:flutter/services.dart';
 
 /// Called when a Windows WebView2 posts a notification. Return `true` after
 /// displaying it, or `false` to let WebView2 display its own notification.
-typedef WebviewWindowsNotificationCallback =
-    FutureOr<bool> Function(WebviewWindowsNotification notification);
+typedef WebviewWindowsNotificationCallback = FutureOr<bool> Function(
+  WebviewWindowsNotification notification,
+);
 
 /// A notification posted by web content in a Windows WebView2.
 class WebviewWindowsNotification {

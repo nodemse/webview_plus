@@ -28,9 +28,12 @@ import 'webview_plus_settings.dart';
 class WebviewPlusPreloader {
   WebviewPlusPreloader._();
 
-  static const MethodChannel _channel = MethodChannel('plugins.noam.me/webview_plus_info');
+  static const MethodChannel _channel = MethodChannel(
+    'plugins.noam.me/webview_plus_info',
+  );
 
-  static bool get _isSupportedPlatform => !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+  static bool get _isSupportedPlatform =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
 
   /// Construit à l'avance [count] `WebView` vierges (voir la doc de la
   /// classe). Best-effort : une erreur ne bloque jamais l'app.
@@ -161,11 +164,13 @@ class WebviewPlusPreloader {
       // Les octets d'icône ne sont pas sérialisables en JSON : on retient
       // leur taille et un résumé simple à la place.
       'm': contextMenuItems
-          .map((e) => <String, dynamic>{
-                'id': e.id,
-                'name': e.name,
-                if (e.icon != null) 'i': Object.hashAll(e.icon!),
-              })
+          .map(
+            (e) => <String, dynamic>{
+              'id': e.id,
+              'name': e.name,
+              if (e.icon != null) 'i': Object.hashAll(e.icon!),
+            },
+          )
           .toList(),
       'r': hasLoadResourceCallback,
     });

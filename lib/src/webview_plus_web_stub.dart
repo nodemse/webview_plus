@@ -1,4 +1,5 @@
 import 'package:flutter/widgets.dart';
+
 import 'webview_plus_controller.dart';
 import 'webview_plus_initial_data.dart';
 import 'webview_plus_settings.dart';
@@ -28,5 +29,6 @@ Widget buildWebview({
   required void Function(WebviewPlusController controller) onControllerCreated,
 }) {
   throw UnsupportedError(
-      'buildWebview (implémentation Web) appelé sur une plateforme non-Web.');
+    'buildWebview (implémentation Web) appelé sur une plateforme non-Web.',
+  );
 }

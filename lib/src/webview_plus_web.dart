@@ -25,7 +25,9 @@ int _viewIdCounter = 0;
 /// courante du navigateur (sinon une route non-racine comme `/demo` casse
 /// le chemin).
 String _resolveAssetUrl(String assetKey) {
-  final String key = assetKey.startsWith('/') ? assetKey.substring(1) : assetKey;
+  final String key = assetKey.startsWith('/')
+      ? assetKey.substring(1)
+      : assetKey;
   final String url = ui_web.assetManager.getAssetUrl(key);
   return Uri.parse(web.document.baseURI).resolve(url).toString();
 }
@@ -45,10 +47,11 @@ String _resolveFileUrl(String filePath) {
   }
   if (lower.startsWith('file://') || RegExp(r'^[a-z]:[\\/]').hasMatch(lower)) {
     web.console.warn(
-        '[webview_plus] "$filePath" est un chemin du système de fichiers : '
-        "inaccessible depuis un navigateur. Utilisez un asset Flutter "
-        "(initialAsset) ou une URL http(s)."
-            .toJS);
+      '[webview_plus] "$filePath" est un chemin du système de fichiers : '
+              "inaccessible depuis un navigateur. Utilisez un asset Flutter "
+              "(initialAsset) ou une URL http(s)."
+          .toJS,
+    );
     return filePath;
   }
   return Uri.parse(web.document.baseURI).resolve(filePath).toString();
@@ -150,10 +153,7 @@ String _cssColor(int argb) {
 /// - `onNavigationRequest` est informatif : une navigation ne peut pas être
 ///   bloquée a priori.
 class WebviewPlusWebController implements WebviewPlusController {
-  WebviewPlusWebController(
-    this._iframe, {
-    required this._onNavigationStart,
-  });
+  WebviewPlusWebController(this._iframe, {required this._onNavigationStart});
 
   final web.HTMLIFrameElement _iframe;
   final void Function(Uri target) _onNavigationStart;
@@ -246,7 +246,9 @@ class WebviewPlusWebController implements WebviewPlusController {
     if (mimeType.toLowerCase().startsWith('text/html')) {
       _switchToSrcDocMode(data, baseUrl: baseUrl);
     } else {
-      _switchToSrcMode('data:$mimeType;charset=utf-8,${Uri.encodeComponent(data)}');
+      _switchToSrcMode(
+        'data:$mimeType;charset=utf-8,${Uri.encodeComponent(data)}',
+      );
     }
   }
 
@@ -261,7 +263,9 @@ class WebviewPlusWebController implements WebviewPlusController {
 
   @override
   Future<String?> getHtml() async {
-    final dynamic html = await evaluateJavascript('document.documentElement.outerHTML');
+    final dynamic html = await evaluateJavascript(
+      'document.documentElement.outerHTML',
+    );
     return html?.toString();
   }
 
@@ -270,13 +274,15 @@ class WebviewPlusWebController implements WebviewPlusController {
   @override
   Future<void> injectJsData(String jsData) async {
     await evaluateJavascript(
-        "(function(){var s=document.createElement('script');s.textContent=${_js(jsData)};(document.head||document.documentElement).appendChild(s);})();");
+      "(function(){var s=document.createElement('script');s.textContent=${_js(jsData)};(document.head||document.documentElement).appendChild(s);})();",
+    );
   }
 
   @override
   Future<void> injectJavascriptFileFromUrl(String urlFile) async {
     await evaluateJavascript(
-        "(function(){var s=document.createElement('script');s.src=${_js(urlFile)};(document.head||document.documentElement).appendChild(s);})();");
+      "(function(){var s=document.createElement('script');s.src=${_js(urlFile)};(document.head||document.documentElement).appendChild(s);})();",
+    );
   }
 
   @override
@@ -286,13 +292,15 @@ class WebviewPlusWebController implements WebviewPlusController {
   @override
   Future<void> injectCssData(String cssData) async {
     await evaluateJavascript(
-        "(function(){var s=document.createElement('style');s.textContent=${_js(cssData)};(document.head||document.documentElement).appendChild(s);})();");
+      "(function(){var s=document.createElement('style');s.textContent=${_js(cssData)};(document.head||document.documentElement).appendChild(s);})();",
+    );
   }
 
   @override
   Future<void> injectCSSFileFromUrl(String urlFile) async {
     await evaluateJavascript(
-        "(function(){var l=document.createElement('link');l.rel='stylesheet';l.href=${_js(urlFile)};(document.head||document.documentElement).appendChild(l);})();");
+      "(function(){var l=document.createElement('link');l.rel='stylesheet';l.href=${_js(urlFile)};(document.head||document.documentElement).appendChild(l);})();",
+    );
   }
 
   @override
@@ -315,7 +323,9 @@ class WebviewPlusWebController implements WebviewPlusController {
   @override
   Future<void> reload() async {
     _pendingReload = true;
-    _onNavigationStart(Uri.parse(_iframe.hasAttribute('srcdoc') ? 'about:srcdoc' : _iframe.src));
+    _onNavigationStart(
+      Uri.parse(_iframe.hasAttribute('srcdoc') ? 'about:srcdoc' : _iframe.src),
+    );
     try {
       _eval('window.location.reload()');
     } catch (_) {
@@ -379,23 +389,29 @@ class WebviewPlusWebController implements WebviewPlusController {
   /// Répond à un `window.webview_plus.callHandler(...)` de la page : le
   /// résultat (ou l'erreur) est renvoyé en ré-évaluant du JS dans l'iframe.
   Future<void> respondToJsCall(
-      String callId, String handlerName, List<dynamic> args) async {
+    String callId,
+    String handlerName,
+    List<dynamic> args,
+  ) async {
     final JavaScriptHandlerCallback? handler = _javaScriptHandlers[handlerName];
     if (handler == null) {
       await evaluateJavascript(
-          'window.webview_plus && window.webview_plus.__reject && '
-          'window.webview_plus.__reject(${_js(callId)}, ${_js('Aucun handler JavaScript nommé "$handlerName" enregistré côté Dart (addJavaScriptHandler).')});');
+        'window.webview_plus && window.webview_plus.__reject && '
+        'window.webview_plus.__reject(${_js(callId)}, ${_js('Aucun handler JavaScript nommé "$handlerName" enregistré côté Dart (addJavaScriptHandler).')});',
+      );
       return;
     }
     try {
       final dynamic result = await handler(args);
       await evaluateJavascript(
-          'window.webview_plus && window.webview_plus.__resolve && '
-          'window.webview_plus.__resolve(${_js(callId)}, ${_js(jsonEncode(result))});');
+        'window.webview_plus && window.webview_plus.__resolve && '
+        'window.webview_plus.__resolve(${_js(callId)}, ${_js(jsonEncode(result))});',
+      );
     } catch (e) {
       await evaluateJavascript(
-          'window.webview_plus && window.webview_plus.__reject && '
-          'window.webview_plus.__reject(${_js(callId)}, ${_js(e.toString())});');
+        'window.webview_plus && window.webview_plus.__reject && '
+        'window.webview_plus.__reject(${_js(callId)}, ${_js(e.toString())});',
+      );
     }
   }
 }
@@ -507,7 +523,10 @@ class _WebviewPlusIframeViewState extends State<_WebviewPlusIframeView> {
       _iframe.style.backgroundColor = _cssColor(bg.toARGB32());
     }
 
-    ui_web.platformViewRegistry.registerViewFactory(_viewType, (int id) => _iframe);
+    ui_web.platformViewRegistry.registerViewFactory(
+      _viewType,
+      (int id) => _iframe,
+    );
 
     _controller = WebviewPlusWebController(
       _iframe,
@@ -538,8 +557,12 @@ class _WebviewPlusIframeViewState extends State<_WebviewPlusIframeView> {
       _controller.loadUrl(widget.initialUrl!);
     } else if (widget.initialData != null) {
       final d = widget.initialData!;
-      _controller.loadData(d.data,
-          mimeType: d.mimeType, encoding: d.encoding, baseUrl: d.baseUrl);
+      _controller.loadData(
+        d.data,
+        mimeType: d.mimeType,
+        encoding: d.encoding,
+        baseUrl: d.baseUrl,
+      );
     }
   }
 
@@ -558,14 +581,20 @@ class _WebviewPlusIframeViewState extends State<_WebviewPlusIframeView> {
     try {
       final String? href = _iframe.contentWindow?.location.href;
       if (href != null && href.isNotEmpty) return Uri.parse(href);
-    } catch (_) {/* cross-origin */}
-    return Uri.parse(_iframe.hasAttribute('srcdoc') ? 'about:srcdoc' : _iframe.src);
+    } catch (_) {
+      /* cross-origin */
+    }
+    return Uri.parse(
+      _iframe.hasAttribute('srcdoc') ? 'about:srcdoc' : _iframe.src,
+    );
   }
 
   Future<void> _handleLoad() async {
     if (_disposed || !_controller.loadRequested) return;
     final Uri current = _currentUri();
-    if (current.toString() == 'about:blank') return; // load du document vide initial
+    if (current.toString() == 'about:blank') {
+      return; // load du document vide initial
+    }
     _pollTimer?.cancel();
     _tryInject(); // filet de sécurité si le démarrage de document a été manqué
     _controller.noteLoaded();
@@ -621,7 +650,8 @@ class _WebviewPlusIframeViewState extends State<_WebviewPlusIframeView> {
   String _buildInjectionScript() {
     final settings = widget.initialSettings;
     final StringBuffer js = StringBuffer(
-        _bridgeJs.replaceAll('__VIEW__', jsonEncode(_viewType)));
+      _bridgeJs.replaceAll('__VIEW__', jsonEncode(_viewType)),
+    );
 
     final StringBuffer css = StringBuffer();
     if (widget.initialCss != null) css.writeln(widget.initialCss);
@@ -634,13 +664,17 @@ class _WebviewPlusIframeViewState extends State<_WebviewPlusIframeView> {
       css.writeln('}');
     }
     if (settings.hideNativeScrollbars) {
-      css.writeln('::-webkit-scrollbar{display:none;}html{scrollbar-width:none;}');
+      css.writeln(
+        '::-webkit-scrollbar{display:none;}html{scrollbar-width:none;}',
+      );
     }
     if (css.isNotEmpty) {
       js.write(_cssJs.replaceAll('__CSS__', jsonEncode(css.toString())));
     }
     if (settings.disableContextMenu) {
-      js.write("document.addEventListener('contextmenu',function(e){e.preventDefault();},true);");
+      js.write(
+        "document.addEventListener('contextmenu',function(e){e.preventDefault();},true);",
+      );
     }
 
     for (final UserScript script in settings.initialUserScripts) {
@@ -648,8 +682,10 @@ class _WebviewPlusIframeViewState extends State<_WebviewPlusIframeView> {
       if (script.injectionTime == UserScriptInjectionTime.atDocumentStart) {
         js.write('try{(0,eval)($src);}catch(e){console.error(e);}');
       } else {
-        js.write('(function(){var run=function(){try{(0,eval)($src);}catch(e){console.error(e);}};'
-            "if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',run);else run();})();");
+        js.write(
+          '(function(){var run=function(){try{(0,eval)($src);}catch(e){console.error(e);}};'
+          "if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',run);else run();})();",
+        );
       }
     }
     return js.toString();
@@ -701,7 +737,9 @@ class _WebviewPlusIframeViewState extends State<_WebviewPlusIframeView> {
         unawaited(_controller.respondToJsCall(id, name, args));
       } else if (obj.has('__webviewPlusMsg')) {
         final String? message = _str(obj, 'message');
-        if (message != null) widget.onMessageReceived?.call(_controller, message);
+        if (message != null) {
+          widget.onMessageReceived?.call(_controller, message);
+        }
       } else if (obj.has('__webviewPlusContent')) {
         widget.onContentLoading?.call(_controller, url());
       } else if (obj.has('__webviewPlusCommitVisible')) {

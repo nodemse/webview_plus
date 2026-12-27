@@ -59,8 +59,8 @@ class UserScript {
   final bool forMainFrameOnly;
 
   Map<String, dynamic> toMap() => <String, dynamic>{
-        'source': source,
-        'injectionTime': injectionTime.name,
-        'forMainFrameOnly': forMainFrameOnly,
-      };
+    'source': source,
+    'injectionTime': injectionTime.name,
+    'forMainFrameOnly': forMainFrameOnly,
+  };
 }

@@ -73,11 +73,7 @@ enum OverScrollMode {
 }
 
 // Forcer la version Ordinateur (Desktop) ou Mobile (Mobile) de la Webview et recommandée s'adapte aux préférences de l'appareil.
-enum WebviewContentMode {
-  recommended,
-  mobile,
-  desktop,
-}
+enum WebviewContentMode { recommended, mobile, desktop }
 
 /// Regroupe l'ensemble des réglages initiaux applicables à la Webview.
 ///
@@ -200,6 +196,7 @@ class WebviewSettings {
   /// value across launches to reuse cookies, site data and notification choices.
   /// A requested store is isolated and nonpersistent on older macOS versions.
   final String? macOSDataStoreIdentifier;
+
   /// Remembers explicit camera and microphone approvals from the host callback
   /// for this origin and persistent WKWebView data store on macOS.
   final bool macOSRememberMediaPermissions;
@@ -240,7 +237,7 @@ class WebviewSettings {
   /// teinte native des poignées (point 2) que si elle correspond à la
   /// ressource déclarée à la compilation.
   final Color? selectionTextColor;
-  
+
   final Color? selectionHandleColor;
 
   /// Type de composition et rendu sur Android.
@@ -290,7 +287,14 @@ class WebviewSettings {
 
   /// Extensions interceptées par défaut par `onLoadResource` (images).
   static const List<String> defaultInterceptedResourceExtensions = <String>[
-    'jpg', 'jpeg', 'png', 'gif', 'webp', 'svg', 'bmp', 'ico',
+    'jpg',
+    'jpeg',
+    'png',
+    'gif',
+    'webp',
+    'svg',
+    'bmp',
+    'ico',
   ];
 
   /// Scripts JavaScript injectés automatiquement dans chaque page chargée
@@ -446,56 +450,59 @@ class WebviewSettings {
   final bool allowUniversalAccessFromFileURLs;
 
   Map<String, dynamic> toMap() => <String, dynamic>{
-        'javaScriptEnabled': javaScriptEnabled,
-        'domStorageEnabled': domStorageEnabled,
-        'allowFileAccess': allowFileAccess,
-        'allowContentAccess': allowContentAccess,
-        'supportZoom': supportZoom,
-        'builtInZoomControls': builtInZoomControls,
-        'displayZoomControls': displayZoomControls,
-        'mediaPlaybackRequiresUserGesture': mediaPlaybackRequiresUserGesture,
-        'transparentBackground': transparentBackground,
-        'initialBackgroundColor': initialBackgroundColor?.toARGB32(),
-        'userAgent': userAgent,
-        'isInspectable': isInspectable,
-        if (macOSDataStoreIdentifier != null)
-          'macOSDataStoreIdentifier': macOSDataStoreIdentifier,
-        if (macOSRememberMediaPermissions) 'macOSRememberMediaPermissions': true,
-        'disableContextMenu': disableContextMenu,
-        'disableLongPressContextMenuOnLinks': disableLongPressContextMenuOnLinks,
-        'selectionTextColor': selectionTextColor?.toARGB32(),
-        'selectionHandleColor': selectionHandleColor?.toARGB32(),
-        'androidPlatformViewType': androidPlatformViewType.name,
-        'allowsBackForwardNavigationGestures': allowsBackForwardNavigationGestures,
-        'allowsLinkPreview': allowsLinkPreview,
-        'disabledDefaultContextMenuItems': disabledDefaultContextMenuItems.map((e) => e.name).toList(),
-        'disableLinkHoverPreview': disableLinkHoverPreview,
-        'disablePrinting': disablePrinting,
-        'disableRightClickSelection': disableRightClickSelection,
-        'interceptedResourceExtensions': interceptedResourceExtensions,
-        'coverUntilFirstPaint': coverUntilFirstPaint,
-        'initialUserScripts': initialUserScripts.map((e) => e.toMap()).toList(),
-        'disableKeyboardResize': disableKeyboardResize,
-        'windowsScrollbarTheme': windowsScrollbarTheme.toMap(),
-        'cacheEnabled': cacheEnabled,
-        'incognito': incognito,
-        'applicationNameForUserAgent': applicationNameForUserAgent,
-        'textZoom': textZoom,
-        'minimumFontSize': minimumFontSize,
-        'allowsInlineMediaPlayback': allowsInlineMediaPlayback,
-        'allowsPictureInPicture': allowsPictureInPicture,
-        'javaScriptCanOpenWindowsAutomatically': javaScriptCanOpenWindowsAutomatically,
-        'geolocationEnabled': geolocationEnabled,
-        'thirdPartyCookiesEnabled': thirdPartyCookiesEnabled,
-        'forceDarkMode': forceDarkMode,
-        'overScrollMode': overScrollMode.name,
-        'webviewContentMode': webviewContentMode.name,
-        'bounces': bounces,
-        'initialScale': initialScale,
-        'hideNativeScrollbars': hideNativeScrollbars,
-        'safeBrowsingEnabled': safeBrowsingEnabled,
-        'allowMixedContent': allowMixedContent,
-        'allowFileAccessFromFileURLs': allowFileAccessFromFileURLs,
-        'allowUniversalAccessFromFileURLs': allowUniversalAccessFromFileURLs,
-      };
+    'javaScriptEnabled': javaScriptEnabled,
+    'domStorageEnabled': domStorageEnabled,
+    'allowFileAccess': allowFileAccess,
+    'allowContentAccess': allowContentAccess,
+    'supportZoom': supportZoom,
+    'builtInZoomControls': builtInZoomControls,
+    'displayZoomControls': displayZoomControls,
+    'mediaPlaybackRequiresUserGesture': mediaPlaybackRequiresUserGesture,
+    'transparentBackground': transparentBackground,
+    'initialBackgroundColor': initialBackgroundColor?.toARGB32(),
+    'userAgent': userAgent,
+    'isInspectable': isInspectable,
+    if (macOSDataStoreIdentifier != null)
+      'macOSDataStoreIdentifier': macOSDataStoreIdentifier,
+    if (macOSRememberMediaPermissions) 'macOSRememberMediaPermissions': true,
+    'disableContextMenu': disableContextMenu,
+    'disableLongPressContextMenuOnLinks': disableLongPressContextMenuOnLinks,
+    'selectionTextColor': selectionTextColor?.toARGB32(),
+    'selectionHandleColor': selectionHandleColor?.toARGB32(),
+    'androidPlatformViewType': androidPlatformViewType.name,
+    'allowsBackForwardNavigationGestures': allowsBackForwardNavigationGestures,
+    'allowsLinkPreview': allowsLinkPreview,
+    'disabledDefaultContextMenuItems': disabledDefaultContextMenuItems
+        .map((e) => e.name)
+        .toList(),
+    'disableLinkHoverPreview': disableLinkHoverPreview,
+    'disablePrinting': disablePrinting,
+    'disableRightClickSelection': disableRightClickSelection,
+    'interceptedResourceExtensions': interceptedResourceExtensions,
+    'coverUntilFirstPaint': coverUntilFirstPaint,
+    'initialUserScripts': initialUserScripts.map((e) => e.toMap()).toList(),
+    'disableKeyboardResize': disableKeyboardResize,
+    'windowsScrollbarTheme': windowsScrollbarTheme.toMap(),
+    'cacheEnabled': cacheEnabled,
+    'incognito': incognito,
+    'applicationNameForUserAgent': applicationNameForUserAgent,
+    'textZoom': textZoom,
+    'minimumFontSize': minimumFontSize,
+    'allowsInlineMediaPlayback': allowsInlineMediaPlayback,
+    'allowsPictureInPicture': allowsPictureInPicture,
+    'javaScriptCanOpenWindowsAutomatically':
+        javaScriptCanOpenWindowsAutomatically,
+    'geolocationEnabled': geolocationEnabled,
+    'thirdPartyCookiesEnabled': thirdPartyCookiesEnabled,
+    'forceDarkMode': forceDarkMode,
+    'overScrollMode': overScrollMode.name,
+    'webviewContentMode': webviewContentMode.name,
+    'bounces': bounces,
+    'initialScale': initialScale,
+    'hideNativeScrollbars': hideNativeScrollbars,
+    'safeBrowsingEnabled': safeBrowsingEnabled,
+    'allowMixedContent': allowMixedContent,
+    'allowFileAccessFromFileURLs': allowFileAccessFromFileURLs,
+    'allowUniversalAccessFromFileURLs': allowUniversalAccessFromFileURLs,
+  };
 }

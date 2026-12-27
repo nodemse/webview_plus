@@ -56,10 +56,10 @@ class WebviewInitialData {
   final String? androidHistoryUrl;
 
   Map<String, dynamic> toMap() => <String, dynamic>{
-        'data': data,
-        'mimeType': mimeType,
-        'encoding': encoding,
-        'baseUrl': baseUrl,
-        'androidHistoryUrl': androidHistoryUrl,
-      };
+    'data': data,
+    'mimeType': mimeType,
+    'encoding': encoding,
+    'baseUrl': baseUrl,
+    'androidHistoryUrl': androidHistoryUrl,
+  };
 }
